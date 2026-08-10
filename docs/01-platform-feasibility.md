@@ -1,8 +1,8 @@
 # 01 — Khả thi kỹ thuật trên iOS / Android / Huawei
 
-Ngày điều tra: **2026-08-10**. Mục đích: xác minh từng dòng trong sơ đồ B2–B3 của [../README.md](../README.md) có thật sự làm được không, trước khi viết code.
+Ngày điều tra: **2026-08-10**. Trả lời một câu hỏi: mô hình trong [../README.md](../README.md) có thật sự làm được trên cả ba nền tảng không, và làm được tới đâu.
 
-Mọi kết luận dưới đây dựa trên doc chính thức của Apple/Google/Huawei. Phần "đã kiểm chứng bằng tay" là những thứ tôi tự tải về và chạy thật, không phải đọc rồi tin.
+Mọi kết luận dựa trên doc chính thức của Apple/Google/Huawei. Phần [§4](#4-đã-kiểm-chứng-bằng-tay) là những thứ tự tải về và chạy thật, không phải đọc rồi tin.
 
 ## 0. Kết luận nhanh
 
@@ -16,14 +16,15 @@ Mọi kết luận dưới đây dựa trên doc chính thức của Apple/Googl
 | Biết bootloader khoá / verified boot | ❌ | ✅ | ❌ |
 | Biết máy có root/jailbreak không | ❌ | ✅ (Play Integrity) | ⚠️ chỉ local check |
 | Ký được request bằng chính key đó | ⚠️ chỉ qua assertion | ✅ ECDSA thô | ✅ ECDSA thô |
+| Attest lại được lúc gia hạn cert | ❌ | ✅ | ✅ |
 
-**Cả 3 nền tảng đều làm được mô hình này.** Nhưng có 4 chỗ trong README/scope đang sai hoặc thiếu, liệt kê ở §5.
+**Cả ba nền tảng đều làm được mô hình này.** Bốn hàng cuối là chỗ chúng khác nhau, và chênh lệch đó phải phản ánh vào trust level chứ không gộp làm một.
 
 ## 1. iOS — App Attest
 
 ### Làm được
 
-`DCAppAttestService.shared.generateKey()` sinh keypair P-256 **trong Secure Enclave**, private key không trích xuất được. iOS 14+. Đúng như README mô tả.
+`DCAppAttestService.shared.generateKey()` sinh keypair P-256 **trong Secure Enclave**, private key không trích xuất được. iOS 14+.
 
 `attestKey(_:clientDataHash:)` gửi lên server Apple, trả về attestation object (CBOR, format WebAuthn `apple-appattest`) gồm `fmt`, `attStmt.x5c` (credCert + intermediate), `attStmt.receipt`, và `authData`.
 
@@ -38,33 +39,35 @@ Server verify theo đúng thứ tự Apple quy định:
 
 → Public key **có** trong credCert (`subjectPublicKeyInfo`). Server lấy được. ✅
 
-### Ba chỗ README đang sai
+### Bốn ràng buộc phải thiết kế quanh
 
-**(a) B4 "Ký CSR bằng chính private key vừa tạo" — không làm được.**
+**(a) Key App Attest không ký được dữ liệu tuỳ ý.**
 
-Key App Attest **không ký ECDSA thô được**. API duy nhất là `generateAssertion(_:clientDataHash:)`, trả về `{authenticatorData, signature}` với signature là ECDSA-SHA256 trên `SHA256(authenticatorData ‖ clientDataHash)` — không phải trên dữ liệu mình đưa vào.
+Không có ECDSA thô. API duy nhất là `generateAssertion(_:clientDataHash:)`, trả về `{authenticatorData, signature}` với signature là ECDSA-SHA256 trên `SHA256(authenticatorData ‖ clientDataHash)` — không phải trên dữ liệu mình đưa vào.
 
-Sơ đồ B4 trong README mâu thuẫn với chính cảnh báo ⚠️ và Q11 phía dưới. Phải sửa sơ đồ.
+Hệ quả: gateway phải verify hai định dạng chữ ký, một cho iOS và một cho Android/Huawei.
 
-**Tin tốt: không cần chữ ký PoP riêng.** Apple đã nhúng `nonce` (chứa `clientDataHash` = `SHA256(csr)`) vào credCert và tự ký. Binding "key này ↔ CSR này" đã do Apple bảo chứng. Bước self-sign là thừa trên iOS.
+**Nhưng không cần chữ ký PoP riêng lúc enroll.** Apple đã nhúng `nonce` (chứa `clientDataHash`) vào credCert và tự ký. Binding "key này ↔ enrollment request này" do Apple bảo chứng, nên bước app tự ký để chứng minh sở hữu khoá là thừa trên iOS.
 
-**(b) App không biết public key của chính nó → "CSR" trên iOS không phải CSR.**
+**(b) App không biết public key của chính nó.**
 
 `generateKey()` chỉ trả `keyId` (một string base64). Không có API nào lấy public key ra. Public key chỉ xuất hiện ở phía server, trong credCert.
 
-Nghĩa là app iOS **không tạo được PKCS#10 CSR** (PKCS#10 bắt buộc chứa `subjectPublicKeyInfo`). Cái gửi lên trong B4 chỉ là một struct metadata + `keyId`. Đây không phải hạn chế chặn đường — server vẫn ghép được pubkey từ credCert — nhưng thuật ngữ "CSR" trong doc đang gây hiểu nhầm là hai nền tảng làm giống nhau, trong khi thực tế khác hẳn.
+Nghĩa là app iOS **không tạo được PKCS#10 CSR** (PKCS#10 bắt buộc chứa `subjectPublicKeyInfo`). Payload enroll của iOS chỉ là metadata + `keyId`; server tự ghép pubkey từ credCert. Đừng gọi nó là CSR — hai nền tảng làm khác hẳn nhau ở chỗ này.
 
 **(c) Không attest lại được lúc gia hạn cert.**
 
 Apple: `attestKey()` chỉ nên gọi **một lần cho mỗi lần cài app trên mỗi máy**. Rate limit không công bố; vượt thì trả `DCError.serverUnavailable`. Có khuyến nghị giữ tổng số lời gọi ở mức hai chữ số mỗi giây cho toàn app.
 
-→ **Q7 (gọi lại attestation mỗi 24h lúc renew) không áp dụng được cho iOS.** Lúc renew, iOS chỉ có `generateAssertion()` — chứng minh vẫn giữ key, cộng sign counter tăng đều (phát hiện clone). Không có tín hiệu mới nào về sức khoẻ máy.
+Lúc renew, iOS chỉ có `generateAssertion()` — chứng minh vẫn giữ key, cộng sign counter tăng đều (phát hiện clone). **Không có tín hiệu mới nào về sức khoẻ máy.** Trên iOS, cert ngắn hạn chỉ còn tác dụng revocation.
 
-**(d) §8 scope ghi "Máy root + Frida: chặn được phần lớn" — trên iOS thì không.**
+Kèm theo: key gắn với **từng lần cài**, gỡ app là mất. Cài lại = enroll lại từ đầu.
 
-App Attest **không phát hiện jailbreak**. Nó chứng minh: key nằm trong Secure Enclave của một máy Apple chính hãng, và app có đúng App ID. Một máy jailbreak vẫn attest thành công bình thường. Bảng so sánh trong README ghi "⚠️ gián tiếp" là đúng, nhưng §8 của scope thì đang lạc quan quá.
+**(d) App Attest mù với jailbreak.**
 
-Cái duy nhất Apple cho thêm là `attStmt.receipt` — đổi với server Apple lấy được **risk metric** (số lượng key đã attest của máy đó). Nhiều key bất thường = tín hiệu device farm. Nên dùng, nhưng đó là tín hiệu gian lận, không phải root detection.
+Nó chứng minh: key nằm trong Secure Enclave của một máy Apple chính hãng, và app có đúng App ID. Một máy jailbreak vẫn attest thành công bình thường.
+
+Cái duy nhất Apple cho thêm là `attStmt.receipt` — đổi với server Apple lấy được **risk metric** (số lượng key đã attest của máy đó). Nhiều key bất thường = tín hiệu device farm. Nên dùng, nhưng đó là tín hiệu gian lận, không phải root detection. Lưu ý ngưỡng: user thật hay gỡ/cài lại app cũng đẩy con số này lên.
 
 ### Ràng buộc vận hành
 
@@ -74,25 +77,25 @@ Cái duy nhất Apple cho thêm là `attStmt.receipt` — đổi với server Ap
 
 ## 2. Android — Key Attestation + Play Integrity
 
-### Làm được, đúng như README
+### Làm được
 
-`KeyGenParameterSpec.Builder(...).setAttestationChallenge(SHA256(csr))` → `KeyStore.getCertificateChain(alias)` trả chain X.509 mà Google đã ký. API 24+; máy ra mắt với Android 8 (API 26) trở lên **bắt buộc** có hardware attestation.
+`KeyGenParameterSpec.Builder(...).setAttestationChallenge(SHA256(payload))` → `KeyStore.getCertificateChain(alias)` trả chain X.509 mà Google đã ký. API 24+; máy ra mắt với Android 8 (API 26) trở lên **bắt buộc** có hardware attestation.
 
-Extension attestation chứa đủ những gì README liệt kê:
+Extension attestation chứa:
 
 | Field | Dùng để |
 |---|---|
-| `attestationChallenge` | bind `SHA256(csr)` ✅ |
+| `attestationChallenge` | bind hash của enrollment request ✅ |
 | `attestationSecurityLevel` | `TrustedEnvironment` \| `StrongBox` \| `Software` |
 | `RootOfTrust.verifiedBootState` | GREEN / YELLOW / ORANGE / RED |
 | `RootOfTrust.deviceLocked` | bootloader có khoá không |
 | `attestationApplicationId` | package name + digest signing cert ✅ |
 
-**Android là nền tảng duy nhất cho biết trạng thái verified boot trong chính cert.** Đây là ưu thế thật, không nên đánh đồng 3 nền tảng.
+**Android là nền tảng duy nhất cho biết trạng thái verified boot trong chính cert.** Đây là ưu thế thật.
 
 Lưu ý verify: chỉ tin **lần xuất hiện đầu tiên** của extension khi duyệt chain từ root xuống. Extension nằm ở leaf là dấu hiệu tấn công.
 
-### Bốn thứ README chưa nhắc
+### Bốn thứ dễ bỏ sót
 
 **(a) Root CA của Google đã đổi — và mốc đó đã qua rồi.**
 
@@ -109,11 +112,11 @@ Từ Android 12, attestation cert được cấp phát từ xa thay vì nhét s�
 - Pool key trên máy cạn → **lỗi tạm thời**, retry sau được (job của hệ thống chạy ~24h/lần để nạp lại).
 - Máy chưa đăng ký với server cấp phát, hoặc server từ chối → **lỗi vĩnh viễn**.
 
-Q9 trong scope ("Apple/Google down lúc enroll thì sao") mới chỉ tính tới trường hợp server mình gọi bị down. RKP là chuyện khác: máy user không lấy được attestation cert dù mạng bình thường. Cần phân biệt lỗi tạm/vĩnh viễn và có đường thoát, nếu không sẽ có một nhóm user không bao giờ enroll được.
+Đây không phải chuyện "server Google down". Máy user không lấy được attestation cert dù mạng bình thường. Không phân biệt hai loại lỗi này thì sẽ có một nhóm user không bao giờ enroll được.
 
 **(c) `setIsStrongBoxBacked(true)` ném exception trên phần lớn máy.**
 
-StrongBox là secure element rời (Titan M trên Pixel 3+, tương đương trên Samsung flagship). Máy tầm trung/giá rẻ không có → **`StrongBoxUnavailableException`**. Bắt buộc try/catch rồi sinh lại key không có cờ đó. Đoạn code trong README viết như thể luôn bật được.
+StrongBox là secure element rời (Titan M trên Pixel 3+, tương đương trên Samsung flagship). Máy tầm trung/giá rẻ không có → **`StrongBoxUnavailableException`**. SDK bắt buộc try/catch rồi sinh lại key không có cờ đó.
 
 **(d) CRL phải check.**
 
@@ -121,7 +124,7 @@ StrongBox là secure element rời (Titan M trên Pixel 3+, tương đương tr�
 
 Google có sẵn thư viện verify (Kotlin): `github.com/android/keyattestation`. Mình viết Go nên phải tự implement, nhưng đây là tham chiếu để đối chiếu hành vi.
 
-### Play Integrity — README đang mô tả nhánh "classic"
+### Play Integrity — chọn nhánh classic
 
 `requestIntegrityToken(nonce)` là **classic request**. Đặc tính:
 
@@ -135,9 +138,9 @@ Với mô hình này — enroll 1 lần, renew 24h/lần — **classic là lựa
 
 Verdict dùng được: `appRecognitionVerdict = PLAY_RECOGNIZED`, `deviceRecognitionVerdict` chứa `MEETS_BASIC_INTEGRITY` / `MEETS_DEVICE_INTEGRITY` / `MEETS_STRONG_INTEGRITY`.
 
-## 3. Huawei — làm được, và §5 scope đang dựa trên tiền đề sai
+## 3. Huawei
 
-Scope hiện loại Huawei ra với lý do *"Đường verify hoàn toàn khác"*. Điều tra cho thấy **đường verify gần như giống hệt Android**, và Huawei có doc chính thức mô tả đúng kiến trúc bot-guard đang làm.
+Đường verify **gần như giống hệt Android** — không phải một kiến trúc khác. Huawei có doc chính thức mô tả đúng mô hình bot-guard đang làm.
 
 ### HarmonyOS NEXT (5.0, ra 2024-10-22)
 
@@ -155,7 +158,7 @@ Extension OID **`1.3.6.1.4.1.2011.2.376.1.3`**, ASN.1 DER, chứa các claim:
 
 | OID | Nội dung | Dùng để |
 |---|---|---|
-| `...2011.2.376.2.1.4` | Challenge app truyền vào | **bind `SHA256(csr)`** ✅ |
+| `...2011.2.376.2.1.4` | Challenge app truyền vào | **bind hash enrollment request** ✅ |
 | `...2011.2.376.2.1.3.1` | JSON `{appId, bundleName, appIdentifier, appMode}` | đúng app + **appId chứa hash signing cert** → chống repackage ✅ |
 | `...2011.2.376.2.1.5` | Key source: generated \| imported | **phải check = generated** ✅ |
 | `...2011.2.376.2.2.2.6` | Key management component ID (cố định) | |
@@ -174,9 +177,9 @@ Huawei nhấn mạnh: verify bằng **root CA**, tuyệt đối không dùng CA 
 
 **Emulator tự động bị loại**: máy ảo trả về một chain giả cố định, không qua nổi verify root CA. Đúng thứ mình cần.
 
-**Quota**: 35 request/giây/app cho `anonAttestKeyItem`. Muốn hơn thì mở ticket.
+**Quota**: 35 request/giây/app cho `anonAttestKeyItem`.
 
-Còn có **`anonAttestKeyItemOffline()`** — không cần mạng. Đáng xem xét cho Q9.
+Còn có **`anonAttestKeyItemOffline()`** — không cần mạng. Đáng xem xét cho nhánh xử lý khi enroll fail.
 
 ### Hai lỗ hổng thật của Huawei
 
@@ -192,11 +195,11 @@ Nhóm này vẫn có nhân AOSP nên `AndroidKeyStore` + `setAttestationChalleng
 
 - **Play Integrity không chạy** — không có GMS trên máy sau lệnh cấm 2019.
 - Thay bằng **HMS Safety Detect `SysIntegrity`** — cấu trúc gần SafetyNet cũ, verify bằng **Huawei CBG Root CA**, domain `sysintegrity.platform.hicloud.com`. Cần HMS Core cài trên máy.
-- ⚠️ **Chain của key attestation neo vào Huawei root hay Google root — tôi chưa xác minh được chắc chắn.** Xem §5.
+- ⚠️ **Chain của key attestation neo vào Huawei root hay Google root — chưa xác minh được chắc chắn.** Xem [§5](#5-chưa-chắc--phải-test-máy-thật). Đây là lý do nhóm máy này nằm ngoài v1.
 
 ## 4. Đã kiểm chứng bằng tay
 
-Không chỉ đọc doc. Những thứ dưới đây tôi tự chạy:
+Không chỉ đọc doc. Những thứ dưới đây đã tự chạy:
 
 | Việc | Kết quả |
 |---|---|
@@ -211,28 +214,17 @@ Một chi tiết bắt được khi parse: **leaf cert của Huawei chỉ có h�
 
 ## 5. Chưa chắc — phải test máy thật
 
-Ba thứ tôi **không** khẳng định được từ tài liệu:
+Bốn thứ **không** khẳng định được từ tài liệu:
 
-1. **Máy Huawei chạy Android (Mate 30 trở đi, hậu lệnh cấm): `getCertificateChain()` neo vào root nào?** Có nguồn thứ cấp nói là Huawei Root CA chứ không phải Google. Hợp lý — máy không được GMS-certify thì không có lý do mang key của Google — nhưng **tôi chưa tìm được doc chính thức của Huawei hay Google xác nhận**. Máy Huawei đời trước 2019 (P30, Mate 20) từng được GMS-certify nên nhiều khả năng vẫn chain lên Google root. **Phải cắm máy thật, dump chain ra xem.**
+1. **Máy Huawei chạy Android (Mate 30 trở đi, hậu lệnh cấm): `getCertificateChain()` neo vào root nào?** Có nguồn thứ cấp nói là Huawei Root CA chứ không phải Google. Hợp lý — máy không được GMS-certify thì không có lý do mang key của Google — nhưng **chưa tìm được doc chính thức của Huawei hay Google xác nhận**. Máy Huawei đời trước 2019 (P30, Mate 20) từng được GMS-certify nên nhiều khả năng vẫn chain lên Google root. **Phải cắm máy thật, dump chain ra xem.**
 
-2. **Tỉ lệ máy Android thật sự có StrongBox** trong tập user của khách. Ảnh hưởng trực tiếp tới Q8 (chính sách cho máy không có hardware attestation). Chỉ đo được trong shadow mode.
+2. **Tỉ lệ máy Android thật sự có StrongBox** trong tập user của khách. Quyết định chính sách cho máy không có hardware attestation. Chỉ đo được trong shadow mode.
 
-3. **Tần suất RKP fail thật tế.** Doc mô tả failure mode nhưng không có số. Ảnh hưởng tới Q9.
+3. **Tần suất RKP fail thực tế.** Doc mô tả failure mode nhưng không có số.
 
-## 6. Cần sửa gì
+4. **Ngưỡng risk metric của Apple.** Bao nhiêu key đã attest trên một máy thì đáng ngờ? Apple không công bố, và con số này lẫn giữa device farm với user hay cài lại app. Chỉ đo được trong shadow mode.
 
-| Chỗ | Vấn đề | Sửa |
-|---|---|---|
-| README sơ đồ B4 | "Ký CSR bằng private key vừa tạo" — iOS không làm được | Tách nhánh iOS/Android trong sơ đồ; ghi rõ iOS không cần self-sign vì Apple đã bind |
-| README + scope | Dùng chữ "CSR" cho cả 2 nền tảng | iOS không tạo được PKCS#10 (app không biết pubkey của mình). Đặt tên khác cho payload iOS |
-| README code Android | `setIsStrongBoxBacked(true)` không có fallback | Thêm try/catch `StrongBoxUnavailableException` |
-| Scope Q7 | "Gọi lại attestation lúc renew" | Chỉ đúng cho Android. iOS chỉ có assertion + sign counter |
-| Scope Q9 | Mới tính server down | Thêm nhánh RKP fail (tạm thời vs vĩnh viễn) |
-| Scope §8 | "Máy root + Frida: chặn được phần lớn" | Đúng cho Android, **sai cho iOS** — App Attest mù với jailbreak |
-| Scope §5 | Loại Huawei vì "đường verify hoàn toàn khác" | Tiền đề sai. Đường verify ~85% giống Android. Cân nhắc đưa vào v1 |
-| Chưa có | Google đổi root CA (mốc 02/2026 và 04/2026 đã qua) | Trust cả 2 root ngay từ v1 |
-
-## 7. Bảng tra nhanh khi code
+## 6. Bảng tra nhanh khi code
 
 | | iOS | Android | Huawei NEXT |
 |---|---|---|---|
@@ -241,7 +233,7 @@ Ba thứ tôi **không** khẳng định được từ tài liệu:
 | Bind challenge qua | `clientDataHash` | `setAttestationChallenge()` | `HUKS_TAG_ATTESTATION_CHALLENGE` |
 | Định dạng | CBOR (WebAuthn) | X.509 chain | X.509 chain (4 tầng) |
 | OID challenge | `1.2.840.113635.100.8.2` (là nonce) | trong KeyDescription | `1.3.6.1.4.1.2011.2.376.2.1.4` |
-| OID ext gốc | — | `1.3.6.1.4.1.2011...` không áp dụng | `1.3.6.1.4.1.2011.2.376.1.3` |
+| OID ext gốc | — | `1.3.6.1.4.1.11129.2.1.17` | `1.3.6.1.4.1.2011.2.376.1.3` |
 | Root CA | [Apple](https://www.apple.com/certificateauthority/Apple_App_Attestation_Root_CA.pem) | Google (RSA cũ + **ECDSA P-384 mới**) | [Huawei CBG](https://pki.consumer.huawei.com/ca/cer/Huawei_CBG_ECC_Device_Attestation_Root_CA.cer) |
 | CRL | — | `android.googleapis.com/attestation/status` | Huawei PKI |
 | Cần mạng lúc attest | ✅ | ✅ (RKP) | ✅ (có bản offline) |
