@@ -48,9 +48,11 @@ Server verify theo đúng thứ tự Apple quy định:
 
 Không có ECDSA thô. API duy nhất là `generateAssertion(_:clientDataHash:)`, trả về `{authenticatorData, signature}` với signature là ECDSA-SHA256 trên `SHA256(authenticatorData ‖ clientDataHash)` — không phải trên dữ liệu mình đưa vào.
 
-Hệ quả: gateway phải verify hai định dạng chữ ký, một cho iOS và một cho Android/Huawei.
+Verify được chữ ký này thì bên verify phải parse `authenticatorData` và theo dõi sign counter tăng dần, tức là **phải giữ state**. Nếu bên verify là backend của khách thì đó là một đòi hỏi quá đáng.
 
-**Nhưng không cần chữ ký PoP riêng lúc enroll.** Apple đã nhúng `nonce` (chứa `clientDataHash`) vào credCert và tự ký. Binding "key này ↔ enrollment request này" do Apple bảo chứng, nên bước app tự ký để chứng minh sở hữu khoá là thừa trên iOS.
+Đường vòng: `clientDataHash` là 32 byte tuỳ ý mình chọn. Nên lúc enroll có thể attest key A, rồi gọi `generateAssertion(A, clientDataHash: SHA256(pubkey B))` để **buộc key B vào A**. B là key P-256 thường trong Secure Enclave (`kSecAttrTokenIDSecureEnclave`), ký ECDSA thô được. Server verify assertion là tin được B, dù Apple không trực tiếp attest B. Runtime từ đó về sau cả ba nền tảng đều dùng ECDSA thô như nhau.
+
+**Không cần chữ ký PoP riêng lúc enroll.** Apple đã nhúng `nonce` (chứa `clientDataHash`) vào credCert và tự ký. Binding "key này ↔ enrollment request này" do Apple bảo chứng, nên bước app tự ký để chứng minh sở hữu khoá là thừa trên iOS.
 
 **(b) App không biết public key của chính nó.**
 
@@ -248,7 +250,7 @@ Ba ràng buộc rút ra cho SDK và server:
 - **`invalidKey` phải là đường enroll lại tự động**, im lặng, không phải lỗi hiện ra cho user. Nó sẽ xảy ra thường xuyên, không phải ngoại lệ hiếm.
 - **Không bind danh tính người dùng vào key.** Key là danh tính *lần cài*, không phải danh tính user, và cũng không phải danh tính máy.
 
-Điểm đáng chú ý cho lựa chọn thiết kế trên iOS: key Keychain thường **bền hơn** key App Attest qua chuyện gỡ/cài lại. Đó là một điểm cộng thật cho phương án "sinh key riêng trong Secure Enclave" — đổi lại mất bảo chứng của Apple rằng key nằm trong Secure Enclave. Đây là đánh đổi thật, không phải một chiều.
+Điểm đáng chú ý cho lựa chọn thiết kế trên iOS: key Keychain thường **bền hơn** key App Attest qua chuyện gỡ/cài lại. Cộng với đường vòng ở §1(a) — dùng assertion để buộc một key P-256 thường vào key App Attest — thì phương án "khoá ký request là key riêng trong Secure Enclave" thắng ở cả hai mặt: chữ ký đồng nhất với Android, và bền hơn qua cài lại.
 
 ## 5. Đã kiểm chứng bằng tay
 
