@@ -2,7 +2,7 @@
 
 Ngày điều tra: **2026-08-10**. Trả lời một câu hỏi: mô hình trong [../README.md](../README.md) có thật sự làm được trên cả ba nền tảng không, và làm được tới đâu.
 
-Mọi kết luận dựa trên doc chính thức của Apple/Google/Huawei. Phần [§4](#4-đã-kiểm-chứng-bằng-tay) là những thứ tự tải về và chạy thật, không phải đọc rồi tin.
+Mọi kết luận dựa trên doc chính thức của Apple/Google/Huawei. Phần [§5](#5-đã-kiểm-chứng-bằng-tay) là những thứ tự tải về và chạy thật, không phải đọc rồi tin.
 
 ## 0. Kết luận nhanh
 
@@ -17,8 +17,11 @@ Mọi kết luận dựa trên doc chính thức của Apple/Google/Huawei. Ph�
 | Biết máy có root/jailbreak không | ❌ | ✅ (Play Integrity) | ⚠️ chỉ local check |
 | Ký được request bằng chính key đó | ⚠️ chỉ qua assertion | ✅ ECDSA thô | ✅ ECDSA thô |
 | Attest lại được lúc gia hạn cert | ❌ | ✅ | ✅ |
+| Khoá sống sót qua gỡ/cài lại app | ⚠️ không đảm bảo | ❌ mất chắc chắn | ❌ |
 
-**Cả ba nền tảng đều làm được mô hình này.** Bốn hàng cuối là chỗ chúng khác nhau, và chênh lệch đó phải phản ánh vào trust level chứ không gộp làm một.
+**Cả ba nền tảng đều làm được mô hình này.** Năm hàng cuối là chỗ chúng khác nhau, và chênh lệch đó phải phản ánh vào trust level chứ không gộp làm một.
+
+⚠️ **Cột Huawei ở trên là HarmonyOS NEXT, chỉ chạm tới được bằng app ArkTS native.** App đóng gói dạng **APK** không cài được lên máy HarmonyOS NEXT, và user Huawei của nó nằm hết ở nhánh EMUI / HarmonyOS ≤ 4 — đường verify khác hẳn, đọc [§3](#3-huawei--hỏi-trước-app-đóng-gói-kiểu-gì) trước khi thiết kế bất cứ thứ gì cho Huawei.
 
 ## 1. iOS — App Attest
 
@@ -138,13 +141,44 @@ Với mô hình này — enroll 1 lần, renew 24h/lần — **classic là lựa
 
 Verdict dùng được: `appRecognitionVerdict = PLAY_RECOGNIZED`, `deviceRecognitionVerdict` chứa `MEETS_BASIC_INTEGRITY` / `MEETS_DEVICE_INTEGRITY` / `MEETS_STRONG_INTEGRITY`.
 
-## 3. Huawei
+## 3. Huawei — hỏi trước: app đóng gói kiểu gì?
 
-Đường verify **gần như giống hệt Android** — không phải một kiến trúc khác. Huawei có doc chính thức mô tả đúng mô hình bot-guard đang làm.
+Huawei tách làm **hai thế giới không giao nhau**, và định dạng gói app quyết định rơi vào cái nào:
 
-### HarmonyOS NEXT (5.0, ra 2024-10-22)
+| | Máy | Cài được gì | Đường attestation | HMS |
+|---|---|---|---|---|
+| **EMUI / HarmonyOS ≤ 4** | tới ~2024 | **APK** (có nhân AOSP + ART) | `AndroidKeyStore` + `setAttestationChallenge()` | có |
+| **HarmonyOS 5 (NEXT)** | từ 2024-10 | chỉ `.hap` / ArkTS — **APK bị từ chối thẳng** | `huks.anonAttestKeyItem()` | có |
 
-Đây là hệ điều hành đã **bỏ hẳn nhân AOSP**, không chạy APK, dùng ArkTS + microkernel HongMeng. `AndroidKeyStore` không tồn tại. Nhưng có thứ thay thế đầy đủ:
+Không có lớp tương thích, không có cách nào "port" APK sang NEXT. Huawei bỏ hẳn AOSP khỏi NEXT và tuyên bố mọi máy mới ở Trung Quốc chỉ chạy NEXT, mở rộng quốc tế từ 2026.
+
+**Hệ quả trực tiếp: nếu app phân phối dưới dạng APK thì toàn bộ user Huawei của app đó nằm ở nhóm trên — EMUI / HarmonyOS ≤ 4.** Nhánh `anonAttestKeyItem` không dùng được, vì nó là API của HarmonyOS native, muốn chạm tới phải có app ArkTS riêng. Máy HarmonyOS 5 thì đơn giản là không cài được app.
+
+### 3.1 EMUI / HarmonyOS ≤ 4 — đường của app APK
+
+Có nhân AOSP nên `AndroidKeyStore` + `setAttestationChallenge()` hoạt động. Nhưng backend keystore **không phải AOSP keymaster** — trên EMUI nó là HUKS. White paper bảo mật EMUI 11 của Huawei:
+
+> *"The HUKS is a key and certificate management system based on the JCA/JCE architecture in the EMUI, and provides Keystore and Crypto APIs for apps."*
+>
+> *"The HUKS also provides a key attestation function. With this function, a Huawei device certificate injected by the production line can be used to authenticate keys in iTrustee. Each device has a unique device certificate."*
+>
+> *"A device certificate is issued by the Huawei public key infrastructure (PKI) system and contains a three-level certificate chain. […] A service certificate contains a four-level certificate chain."*
+
+Bốn tầng — **khớp đúng chain 4 tầng của HarmonyOS NEXT** ở §3.2. Nói cách khác EMUI và NEXT dùng chung một hạ tầng PKI, chỉ khác API bên trên.
+
+Ba hệ quả nặng cho bot-guard:
+
+**(a) Chain gần như chắc chắn neo vào Huawei root, không phải Google root.** Máy Huawei hậu lệnh cấm 2019 không được GMS-certify, không có lý do gì mang key attestation của Google. Cộng với việc HUKS tự cấp device cert từ PKI của Huawei → mọi thứ chỉ về một hướng. **Nhưng vẫn là suy luận, chưa có doc nói thẳng "AndroidKeyStore.getCertificateChain() trên EMUI trả chain neo vào Huawei root".** Xem §6.
+
+**(b) Mọi thư viện verify Android chuẩn sẽ reject máy Huawei.** `github.com/android/keyattestation` của Google lẫn `a-sit-plus/android-attestation` đều hard-code trust anchor là Google root, không có đường cấu hình root khác. Verifier của mình phải chọn trust anchor **theo manufacturer**, không phải một root cố định.
+
+**(c) Máy Huawei tiền lệnh cấm là ngoại lệ.** P30, Mate 20 và cũ hơn từng được GMS-certify → nhiều khả năng chain lên Google root **và** có Play Integrity chạy được. Nghĩa là nhóm "Huawei chạy Android" tự nó đã chia làm hai, phải xử lý cả hai.
+
+Về tín hiệu sức khoẻ máy: **Play Integrity không chạy** (không GMS sau 2019). Thay bằng **HMS Safety Detect `SysIntegrity`** — cấu trúc gần SafetyNet cũ, trả JWS, verify bằng **Huawei CBG Root CA**, domain leaf phải là `sysintegrity.platform.hicloud.com`. Cần HMS Core cài sẵn trên máy.
+
+### 3.2 HarmonyOS NEXT — chỉ chạm tới được nếu có app ArkTS riêng
+
+Hệ điều hành **bỏ hẳn nhân AOSP**, dùng ArkTS + microkernel HongMeng. `AndroidKeyStore` không tồn tại. Có thứ thay thế đầy đủ, nhưng phải viết app native mới gọi được:
 
 **`huks.anonAttestKeyItem()`** — Universal Keystore Kit, **API 11+**, **không cần permission nào**, dùng được cho **mọi app bên thứ ba**.
 
@@ -181,23 +215,42 @@ Huawei nhấn mạnh: verify bằng **root CA**, tuyệt đối không dùng CA 
 
 Còn có **`anonAttestKeyItemOffline()`** — không cần mạng. Đáng xem xét cho nhánh xử lý khi enroll fail.
 
-### Hai lỗ hổng thật của Huawei
+### 3.3 Hai lỗ hổng đúng cho cả hai nhánh Huawei
 
 **(a) Không có RootOfTrust.** Cert không hề chứa verified boot state hay `deviceLocked`. Không biết bootloader có mở không. Đây là khoảng cách thật so với Android — trust level của máy Huawei tối đa chỉ nên bằng `medium`.
 
-**(b) Không có thứ tương đương Play Integrity.** Device Security Kit có `checkSysIntegrityOnLocal` phát hiện máy bị bẻ khoá — nhưng **check ở local, app tự gọi tự đọc kết quả**. Attacker patch được. Không phải token do server Huawei ký như Play Integrity. Không dùng làm căn cứ ra quyết định được.
+**(b) Không có thứ tương đương Play Integrity do server ký.** Trên NEXT, Device Security Kit có `checkSysIntegrityOnLocal` phát hiện máy bị bẻ khoá — nhưng **check ở local, app tự gọi tự đọc kết quả**. Attacker patch được, không dùng làm căn cứ ra quyết định. Trên EMUI khá hơn một bậc: `SysIntegrity` của Safety Detect trả token do server Huawei ký, verify được ở backend — nhưng vẫn không có verified boot state như Play Integrity.
 
-Giảm nhẹ: hiện chưa có tool root nào cho HarmonyOS NEXT, Magisk tuyên bố không hỗ trợ, và chưa có exploit mở bootloader công khai. Nên rủi ro thực tế thấp — nhưng đó là "chưa ai làm", không phải "có cơ chế chặn".
+Giảm nhẹ cho NEXT: hiện chưa có tool root nào, Magisk tuyên bố không hỗ trợ, chưa có exploit mở bootloader công khai. Rủi ro thực tế thấp — nhưng đó là "chưa ai làm", không phải "có cơ chế chặn".
 
-### Máy Huawei chạy Android (EMUI / HarmonyOS ≤ 4, có HMS)
+## 4. Vòng đời khoá — mất lúc nào
 
-Nhóm này vẫn có nhân AOSP nên `AndroidKeyStore` + `setAttestationChallenge()` hoạt động. Nhưng:
+Câu hỏi quyết định chi phí vận hành: enroll lại tốn bao nhiêu, và có bao nhiêu user bị đá về enroll lại một cách oan uổng.
 
-- **Play Integrity không chạy** — không có GMS trên máy sau lệnh cấm 2019.
-- Thay bằng **HMS Safety Detect `SysIntegrity`** — cấu trúc gần SafetyNet cũ, verify bằng **Huawei CBG Root CA**, domain `sysintegrity.platform.hicloud.com`. Cần HMS Core cài trên máy.
-- ⚠️ **Chain của key attestation neo vào Huawei root hay Google root — chưa xác minh được chắc chắn.** Xem [§5](#5-chưa-chắc--phải-test-máy-thật). Đây là lý do nhóm máy này nằm ngoài v1.
+| Nền tảng | Gỡ app rồi cài lại | Cơ chế |
+|---|---|---|
+| **Android / EMUI** | **Mất, chắc chắn** | PackageManager báo UID cho keystore, keystore gọi `clear_uid()` xoá sạch key của UID đó. Cố ý — để app sau trùng UID không đọc được key cũ |
+| **iOS — key App Attest** | **Không đảm bảo** (xem dưới) | Apple quy định 1 key/lần cài, nhưng hành vi thực tế không khớp |
+| **iOS — key Keychain thường** | **KHÔNG mất** | Keychain item sống sót qua gỡ app. Apple thử đổi ở iOS 10.3 beta rồi **rollback** vì vỡ tương thích |
+| **HarmonyOS NEXT (HUKS)** | Nhiều khả năng mất | HUKS ghi UID + signature + package lúc sinh key. Chưa tìm được statement chính thức về uninstall |
 
-## 4. Đã kiểm chứng bằng tay
+### Chỗ iOS lộn xộn nhất
+
+Ba hành vi đã ghi nhận, không cái nào khớp hoàn toàn với doc:
+
+1. **Cài lại đúng version cũ** → keyId cũ vẫn dùng được. Key không bị xoá theo app.
+2. **Cài lại sau khi app đã lên version mới** → `DCError.invalidKey` (code 3). Apple DTS xác nhận đây là lỗi đã biết, đang chờ sửa. Cách xử lý duy nhất: sinh key mới rồi attest lại.
+3. **Khôi phục máy mới từ backup** → `keyId` lưu trong file được backup thì đi theo, nhưng private key **không** migrate. App cầm một keyId trỏ vào hư không → `invalidKey`.
+
+Ba ràng buộc rút ra cho SDK và server:
+
+- **`keyId` phải lưu ở nơi không được backup** (`NSURLIsExcludedFromBackupKey` hoặc keychain với `kSecAttrAccessibleWhenUnlockedThisDeviceOnly`). Nếu không sẽ tự tay tạo ra một lớp user hỏng sau mỗi lần đổi máy.
+- **`invalidKey` phải là đường enroll lại tự động**, im lặng, không phải lỗi hiện ra cho user. Nó sẽ xảy ra thường xuyên, không phải ngoại lệ hiếm.
+- **Không bind danh tính người dùng vào key.** Key là danh tính *lần cài*, không phải danh tính user, và cũng không phải danh tính máy.
+
+Điểm đáng chú ý cho lựa chọn thiết kế trên iOS: key Keychain thường **bền hơn** key App Attest qua chuyện gỡ/cài lại. Đó là một điểm cộng thật cho phương án "sinh key riêng trong Secure Enclave" — đổi lại mất bảo chứng của Apple rằng key nằm trong Secure Enclave. Đây là đánh đổi thật, không phải một chiều.
+
+## 5. Đã kiểm chứng bằng tay
 
 Không chỉ đọc doc. Những thứ dưới đây đã tự chạy:
 
@@ -212,34 +265,37 @@ Không chỉ đọc doc. Những thứ dưới đây đã tự chạy:
 
 Một chi tiết bắt được khi parse: **leaf cert của Huawei chỉ có hạn 7 ngày** (mẫu: 2025-05-13 → 2025-05-20). Phù hợp với mô hình cert ngắn hạn, nhưng nghĩa là **không cache chain attestation lâu được** — phải attest lại mỗi lần enroll/renew.
 
-## 5. Chưa chắc — phải test máy thật
+## 6. Chưa chắc — phải test máy thật
 
-Bốn thứ **không** khẳng định được từ tài liệu:
+Năm thứ **không** khẳng định được từ tài liệu. Mục 1 là chặn đường, phải làm trước khi code verifier:
 
-1. **Máy Huawei chạy Android (Mate 30 trở đi, hậu lệnh cấm): `getCertificateChain()` neo vào root nào?** Có nguồn thứ cấp nói là Huawei Root CA chứ không phải Google. Hợp lý — máy không được GMS-certify thì không có lý do mang key của Google — nhưng **chưa tìm được doc chính thức của Huawei hay Google xác nhận**. Máy Huawei đời trước 2019 (P30, Mate 20) từng được GMS-certify nên nhiều khả năng vẫn chain lên Google root. **Phải cắm máy thật, dump chain ra xem.**
+1. **Máy Huawei hậu lệnh cấm (Mate 30 trở đi): `getCertificateChain()` neo vào root nào, và extension attestation ở định dạng nào?** Suy luận ở §3.1 chỉ về Huawei root, nhưng chưa có doc nói thẳng. Câu hỏi con, quan trọng ngang: chain đó dùng OID `1.3.6.1.4.1.11129.2.1.17` của AOSP hay OID `1.3.6.1.4.1.2011.2.376.1.3` của Huawei? Nếu là cái sau thì parser phải viết riêng, không chỉ đổi trust anchor. **Phải cắm máy thật, dump chain ra xem.**
 
-2. **Tỉ lệ máy Android thật sự có StrongBox** trong tập user của khách. Quyết định chính sách cho máy không có hardware attestation. Chỉ đo được trong shadow mode.
+2. **Máy Huawei tiền lệnh cấm (P30, Mate 20) có còn chain lên Google root và chạy được Play Integrity không.** Quyết định nhóm này được `trust: high` hay tụt xuống `medium` như phần còn lại của Huawei.
 
-3. **Tần suất RKP fail thực tế.** Doc mô tả failure mode nhưng không có số.
+3. **Tỉ lệ máy Android thật sự có StrongBox** trong tập user của khách. Quyết định chính sách cho máy không có hardware attestation. Chỉ đo được trong shadow mode.
 
-4. **Ngưỡng risk metric của Apple.** Bao nhiêu key đã attest trên một máy thì đáng ngờ? Apple không công bố, và con số này lẫn giữa device farm với user hay cài lại app. Chỉ đo được trong shadow mode.
+4. **Tần suất RKP fail thực tế.** Doc mô tả failure mode nhưng không có số.
 
-## 6. Bảng tra nhanh khi code
+5. **Ngưỡng risk metric của Apple.** Bao nhiêu key đã attest trên một máy thì đáng ngờ? Apple không công bố, và con số này lẫn giữa device farm với user hay cài lại app — mà §4 cho thấy cài lại là chuyện thường xuyên. Chỉ đo được trong shadow mode.
 
-| | iOS | Android | Huawei NEXT |
-|---|---|---|---|
-| API sinh key | `DCAppAttestService.generateKey()` | `KeyGenParameterSpec` + `setAttestationChallenge()` | `huks.generateKeyItem()` |
-| API attest | `attestKey(_:clientDataHash:)` | `KeyStore.getCertificateChain()` | `huks.anonAttestKeyItem()` |
-| Bind challenge qua | `clientDataHash` | `setAttestationChallenge()` | `HUKS_TAG_ATTESTATION_CHALLENGE` |
-| Định dạng | CBOR (WebAuthn) | X.509 chain | X.509 chain (4 tầng) |
-| OID challenge | `1.2.840.113635.100.8.2` (là nonce) | trong KeyDescription | `1.3.6.1.4.1.2011.2.376.2.1.4` |
-| OID ext gốc | — | `1.3.6.1.4.1.11129.2.1.17` | `1.3.6.1.4.1.2011.2.376.1.3` |
-| Root CA | [Apple](https://www.apple.com/certificateauthority/Apple_App_Attestation_Root_CA.pem) | Google (RSA cũ + **ECDSA P-384 mới**) | [Huawei CBG](https://pki.consumer.huawei.com/ca/cer/Huawei_CBG_ECC_Device_Attestation_Root_CA.cer) |
-| CRL | — | `android.googleapis.com/attestation/status` | Huawei PKI |
-| Cần mạng lúc attest | ✅ | ✅ (RKP) | ✅ (có bản offline) |
-| Chạy trên emulator | ❌ | ❌ | ❌ (chain giả, fail verify) |
-| Số lần attest | **1 lần / lần cài** | thoải mái | 35/giây/app |
-| Ký request | `generateAssertion()` | ECDSA thô | ECDSA thô |
+## 7. Bảng tra nhanh khi code
+
+| | iOS | Android (GMS) | Huawei EMUI (APK) | Huawei NEXT (ArkTS) |
+|---|---|---|---|---|
+| API sinh key | `DCAppAttestService.generateKey()` | `KeyGenParameterSpec` + `setAttestationChallenge()` | như Android | `huks.generateKeyItem()` |
+| API attest | `attestKey(_:clientDataHash:)` | `KeyStore.getCertificateChain()` | như Android | `huks.anonAttestKeyItem()` |
+| Bind challenge qua | `clientDataHash` | `setAttestationChallenge()` | `setAttestationChallenge()` | `HUKS_TAG_ATTESTATION_CHALLENGE` |
+| Định dạng | CBOR (WebAuthn) | X.509 chain | X.509 chain | X.509 chain (4 tầng) |
+| OID challenge | `1.2.840.113635.100.8.2` (là nonce) | trong KeyDescription | ⚠️ chưa xác minh | `1.3.6.1.4.1.2011.2.376.2.1.4` |
+| OID ext gốc | — | `1.3.6.1.4.1.11129.2.1.17` | ⚠️ chưa xác minh, xem §6 mục 1 | `1.3.6.1.4.1.2011.2.376.1.3` |
+| Root CA | [Apple](https://www.apple.com/certificateauthority/Apple_App_Attestation_Root_CA.pem) | Google (RSA cũ + **ECDSA P-384 mới**) | ⚠️ nhiều khả năng Huawei PKI | [Huawei CBG](https://pki.consumer.huawei.com/ca/cer/Huawei_CBG_ECC_Device_Attestation_Root_CA.cer) |
+| Tín hiệu sức khoẻ máy | receipt (risk metric) | Play Integrity | HMS Safety Detect `SysIntegrity` | chỉ local check, không tin được |
+| CRL | — | `android.googleapis.com/attestation/status` | Huawei PKI | Huawei PKI |
+| Cần mạng lúc attest | ✅ | ✅ (RKP) | ✅ | ✅ (có bản offline) |
+| Chạy trên emulator | ❌ | ❌ | ❌ | ❌ (chain giả, fail verify) |
+| Số lần attest | **1 lần / lần cài** | thoải mái | thoải mái | 35/giây/app |
+| Ký request | `generateAssertion()` | ECDSA thô | ECDSA thô | ECDSA thô |
 
 ## Nguồn
 
@@ -258,3 +314,9 @@ Bốn thứ **không** khẳng định được từ tài liệu:
 - [SysIntegrity API — Huawei Safety Detect](https://developer.huawei.com/consumer/en/doc/Security-Guides/dysintegritydevelopment-0000001050156331)
 - [Key attestation root certificate change in 2026 — Jason Bayton](https://bayton.org/android/android-enterprise-faq/key-attestation-root-certificate-change/)
 - [A first look at app security on HarmonyOS NEXT — Promon](https://promon.io/security-news/harmonyos-next)
+- [EMUI 11.0 Security Technical White Paper — Huawei](https://consumer.huawei.com/content/dam/huawei-cbg-site/common/campaign/privacy/whitepaper/emui_11.0_security_technical_white_paper_v1.0.pdf) — nguồn cho §3.1: HUKS là keystore của EMUI, device cert do Huawei PKI cấp
+- [HarmonyOS 5 — Wikipedia](https://en.wikipedia.org/wiki/HarmonyOS_5) — NEXT bỏ AOSP, không chạy app Android
+- [Issue with DCAppAttestService for offloaded app — Apple Developer Forums](https://developer.apple.com/forums/thread/773767) — `invalidKey` sau khi cài lại qua version mới
+- [iOS autodelete Keychain items after uninstall? — Apple Developer Forums](https://developer.apple.com/forums/thread/36442) — keychain sống sót qua gỡ app, iOS 10.3 rollback
+- [Android keystore key leakage between security domains — jbp.io](https://jbp.io/2014/04/07/android-keystore-leak.html) — cơ chế `clear_uid()` lúc gỡ app
+- [Hardware-backed Keystore — AOSP](https://source.android.com/docs/security/features/keystore)
