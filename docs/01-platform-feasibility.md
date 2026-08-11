@@ -252,6 +252,39 @@ Ba ràng buộc rút ra cho SDK và server:
 
 Điểm đáng chú ý cho lựa chọn thiết kế trên iOS: key Keychain thường **bền hơn** key App Attest qua chuyện gỡ/cài lại. Cộng với đường vòng ở §1(a) — dùng assertion để buộc một key P-256 thường vào key App Attest — thì phương án "khoá ký request là key riêng trong Secure Enclave" thắng ở cả hai mặt: chữ ký đồng nhất với Android, và bền hơn qua cài lại.
 
+### Giữ khoá qua lần cài lại — làm được tới đâu
+
+Chỉ iOS làm được, và bất đối xứng này **không gây hại**, vì hai nền tảng có lý do khác nhau để quan tâm.
+
+**iOS: giữ được, và đáng giữ.** Key ký request nằm trong keychain (`kSecAttrTokenIDSecureEnclave`), sống sót qua gỡ app. Cài lại thì đọc lại keychain, thấy key còn thì dùng luôn — **không gọi `attestKey()` lần nữa**. Đây đúng là chỗ Apple giới hạn nên tiết kiệm được là quý.
+
+Ba ràng buộc:
+
+- Hành vi này **không có tài liệu bảo đảm**. Apple thử đổi ở iOS 10.3 beta rồi rollback. Là chi tiết cài đặt, không phải hợp đồng — nên đường "không thấy key → enroll lại" vẫn phải có, chỉ là hiếm khi chạy.
+- **Máy mới khôi phục từ backup thì key không đi theo**: key Secure Enclave gắn chết vào chip. Keychain item có thể tồn tại mà key không dùng được → phải bắt lỗi lúc ký, không chỉ lúc đọc.
+- Đặt `kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly` để gia hạn nền vẫn chạy khi máy đang khoá.
+
+**Android: không có cơ chế tương đương, và không cần.** `clear_uid()` xoá key lúc gỡ app, cố ý; private key lại không export được nên cũng chẳng có gì để đem cất chỗ khác. Ba thứ trông giống nhưng không thay thế được:
+
+| | Sống qua gỡ app | Vì sao không dùng được |
+|---|---|---|
+| **Block Store** (Play Services) | ✅ nếu user bật Backup | Chỉ cất được **bytes**. Khoá phần cứng không export ra được, nên chỉ cất được token — mà token trích ra được thì thành bearer secret, mất sạch ràng buộc phần cứng |
+| **`ANDROID_ID`** | ✅ cùng signing key; chỉ đổi khi factory reset | Chỉ là **định danh**, không phải khoá. Không ký được gì, không ai chứng thực |
+| **Auto Backup** | ❌ | Keystore key không exportable nên không nằm trong backup |
+
+Không cần, vì lý do phải né trên iOS — Apple giới hạn `attestKey()` một lần mỗi lần cài **và** đếm số khoá đã attest như tín hiệu gian lận — Android không có cái nào. Key attestation gọi thoải mái, Play Integrity classic một lượt mỗi enroll không chạm quota. Enroll lại trên Android là vài trăm ms im lặng.
+
+→ **Chiến lược SDK:** iOS tìm khoá trong keychain trước, không có mới attest. Android cứ enroll lại, rẻ.
+
+### Cái này KHÔNG cho mình định danh máy
+
+Nếu mục tiêu là *"máy bị chặn không rửa sạch được bằng cách cài lại app"* thì đó là bài toán khác — cần định danh máy ổn định, không phải khoá bền. Không nền tảng nào cho thứ đó một cách tử tế:
+
+- **Android:** `ANDROID_ID` là thứ gần nhất — ổn định theo signing key, đổi khi factory reset. Nhưng là định danh app tự đọc rồi tự khai, **không ai ký**, nên attacker sửa được. Chỉ dùng làm tín hiệu phụ, không làm căn cứ chặn.
+- **iOS:** không có gì. Apple không cấp định danh máy cho bên thứ ba. Khoá keychain sống sót là thứ gần nhất, mà đổi máy hoặc xoá keychain là mất.
+
+Kết luận: **reputation theo thiết bị không làm được ở v1.** Cái làm được là reputation theo *lần cài*, cộng risk metric của Apple như tín hiệu yếu. Muốn hơn thì phải là quyết định riêng, và iOS sẽ yếu hơn Android rõ rệt.
+
 ## 5. Đã kiểm chứng bằng tay
 
 Không chỉ đọc doc. Những thứ dưới đây đã tự chạy:
@@ -322,3 +355,5 @@ Năm thứ **không** khẳng định được từ tài liệu. Mục 1 là ch�
 - [iOS autodelete Keychain items after uninstall? — Apple Developer Forums](https://developer.apple.com/forums/thread/36442) — keychain sống sót qua gỡ app, iOS 10.3 rollback
 - [Android keystore key leakage between security domains — jbp.io](https://jbp.io/2014/04/07/android-keystore-leak.html) — cơ chế `clear_uid()` lúc gỡ app
 - [Hardware-backed Keystore — AOSP](https://source.android.com/docs/security/features/keystore)
+- [Block Store — Android](https://developer.android.com/identity/block-store) — dữ liệu sống qua gỡ app nếu user bật Backup
+- [Changes to Device Identifiers in Android O — Android Developers Blog](https://android-developers.googleblog.com/2017/04/changes-to-device-identifiers-in.html) — `ANDROID_ID` scoped theo signing key, bền qua cài lại

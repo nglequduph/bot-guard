@@ -108,12 +108,14 @@ Ba hệ quả:
 
 ### Khoá sống được bao lâu
 
-Danh tính gắn với **từng lần cài app**, không phải từng máy. Nhưng ba nền tảng hành xử khác nhau, và chỗ này quyết định bao nhiêu user bị đá về enroll lại một cách oan uổng:
+Danh tính gắn với **từng lần cài app**, không phải từng máy. Nhưng hai nền tảng hành xử khác nhau, và SDK khai thác đúng chỗ khác nhau đó:
 
-- **Android/EMUI: gỡ app là mất khoá, chắc chắn.** Hệ thống chủ động xoá theo UID của app.
-- **iOS: không đảm bảo, theo cả hai chiều.** Cài lại đúng version cũ thì khoá còn dùng được; cài lại sau khi app đã lên version mới thì hỏng (`invalidKey`, Apple đang chờ sửa); khôi phục máy mới từ backup thì `keyId` đi theo còn khoá thì không.
+- **iOS: giữ được khoá qua lần cài lại.** Khoá ký request nằm trong keychain, sống sót khi gỡ app. Cài lại thì đọc lại keychain, dùng luôn, **không gọi `attestKey()` lần nữa** — đúng chỗ Apple giới hạn. Đây là hành vi không có tài liệu bảo đảm (Apple từng thử đổi ở iOS 10.3 rồi rollback), nên vẫn phải có đường enroll lại, chỉ là hiếm khi chạy.
+- **Android: gỡ app là mất khoá, chắc chắn** — hệ thống chủ động xoá theo UID. Không có cơ chế nào giữ lại được, và **cũng không cần**: Android không giới hạn số lần attestation, enroll lại chỉ tốn vài trăm ms im lặng.
 
-Nên **enroll lại phải là đường tự động, im lặng, rẻ** — không phải nhánh lỗi hiếm gặp. Và Apple đếm số khoá đã attest trên mỗi máy như tín hiệu gian lận, nên user hay cài lại app sẽ trông giống device farm; ngưỡng phải tính đến chuyện đó.
+Nên **enroll lại phải là đường tự động, im lặng, rẻ** trên cả hai. Riêng iOS, Apple còn đếm số khoá đã attest trên mỗi máy như tín hiệu gian lận — user hay cài lại app sẽ trông giống device farm, nên tiết kiệm được lần attest nào là quý lần đó.
+
+Một thứ **không** làm được: định danh máy ổn định. Không nền tảng nào cấp cho bên thứ ba. Nghĩa là *"máy bị chặn không rửa sạch được bằng cách cài lại app"* nằm ngoài tầm với ở v1 — cái làm được là reputation theo lần cài. Chi tiết: [docs/01 §4](docs/01-platform-feasibility.md).
 
 Chi tiết từng API, OID, root CA và những chỗ chưa xác minh được: [docs/01-platform-feasibility.md](docs/01-platform-feasibility.md).
 
@@ -200,7 +202,7 @@ App phân phối dạng **APK**. Điều này quyết định luôn nhánh Huawe
 - Cert ngắn hạn + luồng gia hạn trong nền.
 - Endpoint JWKS để khách lấy public key và xoay khoá.
 - Enroll lại tự động khi khoá mất — đường thường xuyên, không phải nhánh lỗi.
-- SDK iOS (Swift), Android (Kotlin), Flutter (plugin bridge): giữ khoá, enroll, gia hạn, ký request.
+- SDK iOS (Swift), Android (Kotlin), Flutter (plugin bridge): giữ khoá, enroll, gia hạn, ký request. iOS tìm khoá trong keychain trước khi attest; Android cứ enroll lại.
 - Thư viện verify mẫu cho khách: Go, Node, Python. Mỗi cái ~20 dòng, có test vector.
 
 **Ngoài:**
@@ -210,6 +212,7 @@ App phân phối dạng **APK**. Điều này quyết định luôn nhánh Huawe
 | **Reverse proxy / gateway** | Khách tự verify. Mình không nhận traffic, không thấy dữ liệu của họ, không thành điểm chết |
 | **Rate-limit, policy engine** | Khách đã có sẵn ở API Gateway của họ. Cert cho họ `sub` và `trust` để tự áp |
 | **Chống replay bằng nonce one-time** | Cửa sổ thời gian ±60s là đủ. Nonce store nghĩa là bắt khách nuôi Redis — không xứng với mức đe doạ |
+| **Reputation theo thiết bị** | Không nền tảng nào cấp định danh máy ổn định cho bên thứ ba. Chỉ làm được reputation theo lần cài |
 | HarmonyOS NEXT (`anonAttestKeyItem`) | Không cài được APK. Muốn phủ nhóm này phải viết app ArkTS native — là một product riêng, không phải một verifier thêm |
 | Use case offline (quét vé tại cổng) | Kiến trúc khác hẳn, là product riêng |
 | Multi-tenant SaaS | Chốt sau; data model có sẵn cột `tenant_id` |
