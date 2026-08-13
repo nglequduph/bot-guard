@@ -52,13 +52,13 @@ api.enroll(nonce, deviceId, pubK, chain, token, pop)
 
 Ba điểm về bước 4:
 
-- **`build()` chưa làm gì cả** — chỉ tạo object cấu hình trong RAM. `generateKeyPair()` mới là lúc TEE sinh khoá, tự tạo leaf cert, tự ký.
+- **`build()` chưa làm gì cả** — chỉ tạo object cấu hình trong RAM. `generateKeyPair()` mới là lúc TEE sinh khoá và ký leaf cert **bằng attestation key**, không phải self-signed → nhờ vậy chain lên được Google root.
 - **Không có lời gọi mạng nào.** Google không thấy challenge, không thấy app, không biết lời gọi này tồn tại. Nên nó không rate-limit được, và cũng không đếm được số khoá mỗi máy.
 - **`StrongBoxUnavailableException`** ném trên phần lớn máy tầm trung. Bắt rồi sinh lại không có cờ đó → `sec: tee` thay vì `strongbox`.
 
 ## 3. Verify ở CA
 
-> **CA = backend của bot-guard**, server mình tự vận hành (`caUrl` ở §14). Nó cấp challenge, verify attestation, giữ `k_ca`, ký cert. Ba bên đừng lẫn:
+> **CA = backend của bot-guard**, server mình tự vận hành (`caUrl` ở §14). Nó cấp challenge, verify attestation, giữ `k_sub`, ký cert. Ba bên đừng lẫn:
 >
 > | Bên | Là gì | Mình vận hành |
 > |---|---|---|
@@ -126,7 +126,7 @@ boot: green + locked  +  đúng digest app signing cert  +  Play Integrity đạ
 
 Rớt vế nào → không kết luận được gì → vứt `device_id`, cấp `sub` random.
 
-Đề xuất: `sub = "dev_" ‖ base32(HMAC(k_ca, device_id ‖ app_id))[:16]`. HMAC để không lộ SSAID ra cho khách và không cho hai khách correlate chéo user.
+Đề xuất: `sub = "dev_" ‖ base32(HMAC(k_sub, device_id ‖ app_id))[:16]`. HMAC để không lộ SSAID ra cho khách và không cho hai khách correlate chéo user.
 
 ## 6. Trust level
 
