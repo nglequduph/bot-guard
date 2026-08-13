@@ -15,8 +15,8 @@ Mọi kết luận dựa trên doc chính thức của Apple/Google/Huawei. Ph�
 | Chứng minh đúng app (bundle/package + signing cert) | ✅ | ✅ | ✅ |
 | Biết bootloader khoá / verified boot | ❌ | ✅ | ❌ |
 | Biết máy có root/jailbreak không | ❌ | ✅ (Play Integrity) | ⚠️ chỉ local check |
-| Ký được request bằng chính key đó | ⚠️ chỉ qua assertion | ✅ ECDSA thô | ✅ ECDSA thô |
-| Attest lại được lúc gia hạn cert | ❌ | ✅ | ✅ |
+| Ký được request bằng chính key đó | ⚠️ chỉ qua assertion | ✅ raw ECDSA | ✅ raw ECDSA |
+| Attest lại được lúc renew cert | ❌ | ✅ | ✅ |
 | Khoá sống sót qua gỡ/cài lại app | ⚠️ không đảm bảo | ❌ mất chắc chắn | ❌ |
 
 **Cả ba nền tảng đều làm được mô hình này.** Năm hàng cuối là chỗ chúng khác nhau, và chênh lệch đó phải phản ánh vào trust level chứ không gộp làm một.
@@ -46,11 +46,11 @@ Server verify theo đúng thứ tự Apple quy định:
 
 **(a) Key App Attest không ký được dữ liệu tuỳ ý.**
 
-Không có ECDSA thô. API duy nhất là `generateAssertion(_:clientDataHash:)`, trả về `{authenticatorData, signature}` với signature là ECDSA-SHA256 trên `SHA256(authenticatorData ‖ clientDataHash)` — không phải trên dữ liệu mình đưa vào.
+Không có raw ECDSA. API duy nhất là `generateAssertion(_:clientDataHash:)`, trả về `{authenticatorData, signature}` với signature là ECDSA-SHA256 trên `SHA256(authenticatorData ‖ clientDataHash)` — không phải trên dữ liệu mình đưa vào.
 
 Verify được chữ ký này thì bên verify phải parse `authenticatorData` và theo dõi sign counter tăng dần, tức là **phải giữ state**. Nếu bên verify là backend của khách thì đó là một đòi hỏi quá đáng.
 
-Đường vòng: `clientDataHash` là 32 byte tuỳ ý mình chọn. Nên lúc enroll có thể attest key A, rồi gọi `generateAssertion(A, clientDataHash: SHA256(pubkey B))` để **buộc key B vào A**. B là key P-256 thường trong Secure Enclave (`kSecAttrTokenIDSecureEnclave`), ký ECDSA thô được. Server verify assertion là tin được B, dù Apple không trực tiếp attest B. Runtime từ đó về sau cả ba nền tảng đều dùng ECDSA thô như nhau.
+Workaround: `clientDataHash` là 32 byte tuỳ ý mình chọn. Nên lúc enroll có thể attest key A, rồi gọi `generateAssertion(A, clientDataHash: SHA256(pubkey B))` để **bind key B vào A**. B là key P-256 thường trong Secure Enclave (`kSecAttrTokenIDSecureEnclave`), ký raw ECDSA được. Server verify assertion là tin được B, dù Apple không trực tiếp attest B. Runtime từ đó về sau cả ba nền tảng đều dùng raw ECDSA như nhau.
 
 **Không cần chữ ký PoP riêng lúc enroll.** Apple đã nhúng `nonce` (chứa `clientDataHash`) vào credCert và tự ký. Binding "key này ↔ enrollment request này" do Apple bảo chứng, nên bước app tự ký để chứng minh sở hữu khoá là thừa trên iOS.
 
@@ -60,11 +60,11 @@ Verify được chữ ký này thì bên verify phải parse `authenticatorData`
 
 Nghĩa là app iOS **không tạo được PKCS#10 CSR** (PKCS#10 bắt buộc chứa `subjectPublicKeyInfo`). Payload enroll của iOS chỉ là metadata + `keyId`; server tự ghép pubkey từ credCert. Đừng gọi nó là CSR — hai nền tảng làm khác hẳn nhau ở chỗ này.
 
-**(c) Không attest lại được lúc gia hạn cert.**
+**(c) Không attest lại được lúc renew cert.**
 
 Apple: `attestKey()` chỉ nên gọi **một lần cho mỗi lần cài app trên mỗi máy**. Rate limit không công bố; vượt thì trả `DCError.serverUnavailable`. Có khuyến nghị giữ tổng số lời gọi ở mức hai chữ số mỗi giây cho toàn app.
 
-Lúc renew, iOS chỉ có `generateAssertion()` — chứng minh vẫn giữ key, cộng sign counter tăng đều (phát hiện clone). **Không có tín hiệu mới nào về sức khoẻ máy.** Trên iOS, cert ngắn hạn chỉ còn tác dụng revocation.
+Lúc renew, iOS chỉ có `generateAssertion()` — chứng minh vẫn giữ key, cộng sign counter tăng đều (phát hiện clone). **Không có tín hiệu mới nào về device health.** Trên iOS, cert ngắn hạn chỉ còn tác dụng revocation.
 
 Kèm theo: key gắn với **từng lần cài**, gỡ app là mất. Cài lại = enroll lại từ đầu.
 
@@ -114,8 +114,8 @@ Hôm nay là 2026-08-10 → **phải trust cả hai root ngay từ v1**, không 
 
 Từ Android 12, attestation cert được cấp phát từ xa thay vì nhét sẵn lúc xuất xưởng. Android 16 bỏ hẳn factory key. Hệ quả: attestation **fail được**, với 2 nguyên nhân:
 
-- Pool key trên máy cạn → **lỗi tạm thời**, retry sau được (job của hệ thống chạy ~24h/lần để nạp lại).
-- Máy chưa đăng ký với server cấp phát, hoặc server từ chối → **lỗi vĩnh viễn**.
+- Pool key trên máy cạn → **lỗi transient**, retry sau được (job của hệ thống chạy ~24h/lần để nạp lại).
+- Máy chưa đăng ký với server cấp phát, hoặc server từ chối → **lỗi permanent**.
 
 Đây không phải chuyện "server Google down". Máy user không lấy được attestation cert dù mạng bình thường. Không phân biệt hai loại lỗi này thì sẽ có một nhóm user không bao giờ enroll được.
 
@@ -125,7 +125,7 @@ StrongBox là secure element rời (Titan M trên Pixel 3+, tương đương tr�
 
 **(d) CRL phải check.**
 
-`https://android.googleapis.com/attestation/status` — JSON, key là serial number cert, giá trị gồm `status` và `reason` (`KEY_COMPROMISE`, `SOFTWARE_FLAW`...). Đã kiểm chứng: endpoint sống, đang trả về danh sách key bị thu hồi. Tôn trọng header `Cache-Control`.
+`https://android.googleapis.com/attestation/status` — JSON, key là serial number cert, giá trị gồm `status` và `reason` (`KEY_COMPROMISE`, `SOFTWARE_FLAW`...). Đã kiểm chứng: endpoint sống, đang trả về danh sách key bị revoke. Tôn trọng header `Cache-Control`.
 
 Google có sẵn thư viện verify (Kotlin): `github.com/android/keyattestation`. Mình viết Go nên phải tự implement, nhưng đây là tham chiếu để đối chiếu hành vi.
 
@@ -176,7 +176,7 @@ Ba hệ quả nặng cho bot-guard:
 
 **(c) Máy Huawei tiền lệnh cấm là ngoại lệ.** P30, Mate 20 và cũ hơn từng được GMS-certify → nhiều khả năng chain lên Google root **và** có Play Integrity chạy được. Nghĩa là nhóm "Huawei chạy Android" tự nó đã chia làm hai, phải xử lý cả hai.
 
-Về tín hiệu sức khoẻ máy: **Play Integrity không chạy** (không GMS sau 2019). Thay bằng **HMS Safety Detect `SysIntegrity`** — cấu trúc gần SafetyNet cũ, trả JWS, verify bằng **Huawei CBG Root CA**, domain leaf phải là `sysintegrity.platform.hicloud.com`. Cần HMS Core cài sẵn trên máy.
+Về tín hiệu device health: **Play Integrity không chạy** (không GMS sau 2019). Thay bằng **HMS Safety Detect `SysIntegrity`** — cấu trúc gần SafetyNet cũ, trả JWS, verify bằng **Huawei CBG Root CA**, domain leaf phải là `sysintegrity.platform.hicloud.com`. Cần HMS Core cài sẵn trên máy.
 
 ### 3.2 HarmonyOS NEXT — chỉ chạm tới được nếu có app ArkTS riêng
 
@@ -209,7 +209,7 @@ Public key lấy từ `subjectPublicKeyInfo` của key cert. ✅
 **Root CA công khai, tải trực tiếp:**
 `https://pki.consumer.huawei.com/ca/cer/Huawei_CBG_ECC_Device_Attestation_Root_CA.cer`
 
-Huawei nhấn mạnh: verify bằng **root CA**, tuyệt đối không dùng CA con làm trust anchor (CA con hết hạn/bị thu hồi thì đổi).
+Huawei nhấn mạnh: verify bằng **root CA**, tuyệt đối không dùng CA con làm trust anchor (CA con hết hạn/bị revoke thì đổi).
 
 **Emulator tự động bị loại**: máy ảo trả về một chain giả cố định, không qua nổi verify root CA. Đúng thứ mình cần.
 
@@ -221,9 +221,9 @@ Còn có **`anonAttestKeyItemOffline()`** — không cần mạng. Đáng xem x�
 
 **(a) Không có RootOfTrust.** Cert không hề chứa verified boot state hay `deviceLocked`. Không biết bootloader có mở không. Đây là khoảng cách thật so với Android — trust level của máy Huawei tối đa chỉ nên bằng `medium`.
 
-**(b) Không có thứ tương đương Play Integrity do server ký.** Trên NEXT, Device Security Kit có `checkSysIntegrityOnLocal` phát hiện máy bị bẻ khoá — nhưng **check ở local, app tự gọi tự đọc kết quả**. Attacker patch được, không dùng làm căn cứ ra quyết định. Trên EMUI khá hơn một bậc: `SysIntegrity` của Safety Detect trả token do server Huawei ký, verify được ở backend — nhưng vẫn không có verified boot state như Play Integrity.
+**(b) Không có thứ tương đương Play Integrity do server ký.** Trên NEXT, Device Security Kit có `checkSysIntegrityOnLocal` phát hiện máy bị root/jailbreak — nhưng **check ở local, app tự gọi tự đọc kết quả**. Attacker patch được, không dùng làm căn cứ ra quyết định. Trên EMUI khá hơn một bậc: `SysIntegrity` của Safety Detect trả token do server Huawei ký, verify được ở backend — nhưng vẫn không có verified boot state như Play Integrity.
 
-Giảm nhẹ cho NEXT: hiện chưa có tool root nào, Magisk tuyên bố không hỗ trợ, chưa có exploit mở bootloader công khai. Rủi ro thực tế thấp — nhưng đó là "chưa ai làm", không phải "có cơ chế chặn".
+Mitigation cho NEXT: hiện chưa có tool root nào, Magisk tuyên bố không hỗ trợ, chưa có exploit mở bootloader công khai. Rủi ro thực tế thấp — nhưng đó là "chưa ai làm", không phải "có cơ chế chặn".
 
 ## 4. Vòng đời khoá — mất lúc nào
 
@@ -248,9 +248,9 @@ Ba ràng buộc rút ra cho SDK và server:
 
 - **`keyId` phải lưu ở nơi không được backup** (`NSURLIsExcludedFromBackupKey` hoặc keychain với `kSecAttrAccessibleWhenUnlockedThisDeviceOnly`). Nếu không sẽ tự tay tạo ra một lớp user hỏng sau mỗi lần đổi máy.
 - **`invalidKey` phải là đường enroll lại tự động**, im lặng, không phải lỗi hiện ra cho user. Nó sẽ xảy ra thường xuyên, không phải ngoại lệ hiếm.
-- **Không bind danh tính người dùng vào key.** Key là danh tính *lần cài*, không phải danh tính user, và cũng không phải danh tính máy.
+- **Không bind identity user vào key.** Key là identity *lần cài*, không phải identity user, và cũng không phải identity máy.
 
-Điểm đáng chú ý cho lựa chọn thiết kế trên iOS: key Keychain thường **bền hơn** key App Attest qua chuyện gỡ/cài lại. Cộng với đường vòng ở §1(a) — dùng assertion để buộc một key P-256 thường vào key App Attest — thì phương án "khoá ký request là key riêng trong Secure Enclave" thắng ở cả hai mặt: chữ ký đồng nhất với Android, và bền hơn qua cài lại.
+Điểm đáng chú ý cho lựa chọn thiết kế trên iOS: key Keychain thường **bền hơn** key App Attest qua chuyện gỡ/cài lại. Cộng với đường vòng ở §1(a) — dùng assertion để bind một key P-256 thường vào key App Attest — thì phương án "khoá ký request là key riêng trong Secure Enclave" thắng ở cả hai mặt: chữ ký đồng nhất với Android, và bền hơn qua cài lại.
 
 ### Giữ khoá qua lần cài lại — làm được tới đâu
 
@@ -262,26 +262,26 @@ Ba ràng buộc:
 
 - Hành vi này **không có tài liệu bảo đảm**. Apple thử đổi ở iOS 10.3 beta rồi rollback. Là chi tiết cài đặt, không phải hợp đồng — nên đường "không thấy key → enroll lại" vẫn phải có, chỉ là hiếm khi chạy.
 - **Máy mới khôi phục từ backup thì key không đi theo**: key Secure Enclave gắn chết vào chip. Keychain item có thể tồn tại mà key không dùng được → phải bắt lỗi lúc ký, không chỉ lúc đọc.
-- Đặt `kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly` để gia hạn nền vẫn chạy khi máy đang khoá.
+- Đặt `kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly` để renew background vẫn chạy khi máy đang khoá.
 
 **Android: không có cơ chế tương đương, và không cần.** `clear_uid()` xoá key lúc gỡ app, cố ý; private key lại không export được nên cũng chẳng có gì để đem cất chỗ khác. Ba thứ trông giống nhưng không thay thế được:
 
 | | Sống qua gỡ app | Vì sao không dùng được |
 |---|---|---|
-| **Block Store** (Play Services) | ✅ nếu user bật Backup | Chỉ cất được **bytes**. Khoá phần cứng không export ra được, nên chỉ cất được token — mà token trích ra được thì thành bearer secret, mất sạch ràng buộc phần cứng |
-| **`ANDROID_ID`** | ✅ cùng signing key; chỉ đổi khi factory reset | Chỉ là **định danh**, không phải khoá. Không ký được gì, không ai chứng thực |
+| **Block Store** (Play Services) | ✅ nếu user bật Backup | Chỉ cất được **bytes**. Hardware-backed key không export ra được, nên chỉ cất được token — mà token trích ra được thì thành bearer secret, mất sạch hardware binding |
+| **`ANDROID_ID`** | ✅ cùng signing key; chỉ đổi khi factory reset | Chỉ là **identifier**, không phải khoá. Không ký được gì, không ai attest |
 | **Auto Backup** | ❌ | Keystore key không exportable nên không nằm trong backup |
 
 Không cần, vì lý do phải né trên iOS — Apple giới hạn `attestKey()` một lần mỗi lần cài **và** đếm số khoá đã attest như tín hiệu gian lận — Android không có cái nào. Key attestation gọi thoải mái, Play Integrity classic một lượt mỗi enroll không chạm quota. Enroll lại trên Android là vài trăm ms im lặng.
 
 → **Chiến lược SDK:** iOS tìm khoá trong keychain trước, không có mới attest. Android cứ enroll lại, rẻ.
 
-### Cái này KHÔNG cho mình định danh máy
+### Cái này KHÔNG cho mình device identifier
 
-Nếu mục tiêu là *"máy bị chặn không rửa sạch được bằng cách cài lại app"* thì đó là bài toán khác — cần định danh máy ổn định, không phải khoá bền. Không nền tảng nào cho thứ đó một cách tử tế:
+Nếu mục tiêu là *"máy bị chặn không rửa sạch được bằng cách cài lại app"* thì đó là bài toán khác — cần device identifier ổn định, không phải khoá bền. Không nền tảng nào cho thứ đó một cách tử tế:
 
-- **Android:** `ANDROID_ID` là thứ gần nhất — ổn định theo signing key, đổi khi factory reset. Nhưng là định danh app tự đọc rồi tự khai, **không ai ký**, nên attacker sửa được. Chỉ dùng làm tín hiệu phụ, không làm căn cứ chặn.
-- **iOS:** không có gì. Apple không cấp định danh máy cho bên thứ ba. Khoá keychain sống sót là thứ gần nhất, mà đổi máy hoặc xoá keychain là mất.
+- **Android:** `ANDROID_ID` là thứ gần nhất — ổn định theo signing key, đổi khi factory reset. Nhưng là identifier app tự đọc rồi tự khai, **không ai ký**, nên attacker sửa được. Chỉ dùng làm tín hiệu phụ, không làm căn cứ chặn.
+- **iOS:** không có gì. Apple không cấp device identifier cho bên thứ ba. Khoá keychain sống sót là thứ gần nhất, mà đổi máy hoặc xoá keychain là mất.
 
 Kết luận: **reputation theo thiết bị không làm được ở v1.** Cái làm được là reputation theo *lần cài*, cộng risk metric của Apple như tín hiệu yếu. Muốn hơn thì phải là quyết định riêng, và iOS sẽ yếu hơn Android rõ rệt.
 
@@ -302,7 +302,7 @@ Một chi tiết bắt được khi parse: **leaf cert của Huawei chỉ có h�
 
 ## 6. Chưa chắc — phải test máy thật
 
-Năm thứ **không** khẳng định được từ tài liệu. Mục 1 là chặn đường, phải làm trước khi code verifier:
+Năm thứ **không** khẳng định được từ tài liệu. Mục 1 là blocker, phải làm trước khi code verifier:
 
 1. **Máy Huawei hậu lệnh cấm (Mate 30 trở đi): `getCertificateChain()` neo vào root nào, và extension attestation ở định dạng nào?** Suy luận ở §3.1 chỉ về Huawei root, nhưng chưa có doc nói thẳng. Câu hỏi con, quan trọng ngang: chain đó dùng OID `1.3.6.1.4.1.11129.2.1.17` của AOSP hay OID `1.3.6.1.4.1.2011.2.376.1.3` của Huawei? Nếu là cái sau thì parser phải viết riêng, không chỉ đổi trust anchor. **Phải cắm máy thật, dump chain ra xem.**
 
@@ -325,12 +325,12 @@ Năm thứ **không** khẳng định được từ tài liệu. Mục 1 là ch�
 | OID challenge | `1.2.840.113635.100.8.2` (là nonce) | trong KeyDescription | ⚠️ chưa xác minh | `1.3.6.1.4.1.2011.2.376.2.1.4` |
 | OID ext gốc | — | `1.3.6.1.4.1.11129.2.1.17` | ⚠️ chưa xác minh, xem §6 mục 1 | `1.3.6.1.4.1.2011.2.376.1.3` |
 | Root CA | [Apple](https://www.apple.com/certificateauthority/Apple_App_Attestation_Root_CA.pem) | Google (RSA cũ + **ECDSA P-384 mới**) | ⚠️ nhiều khả năng Huawei PKI | [Huawei CBG](https://pki.consumer.huawei.com/ca/cer/Huawei_CBG_ECC_Device_Attestation_Root_CA.cer) |
-| Tín hiệu sức khoẻ máy | receipt (risk metric) | Play Integrity | HMS Safety Detect `SysIntegrity` | chỉ local check, không tin được |
+| Tín hiệu device health | receipt (risk metric) | Play Integrity | HMS Safety Detect `SysIntegrity` | chỉ local check, không tin được |
 | CRL | — | `android.googleapis.com/attestation/status` | Huawei PKI | Huawei PKI |
 | Cần mạng lúc attest | ✅ | ✅ (RKP) | ✅ | ✅ (có bản offline) |
 | Chạy trên emulator | ❌ | ❌ | ❌ | ❌ (chain giả, fail verify) |
 | Số lần attest | **1 lần / lần cài** | thoải mái | thoải mái | 35/giây/app |
-| Ký request | `generateAssertion()` | ECDSA thô | ECDSA thô | ECDSA thô |
+| Ký request | `generateAssertion()` | raw ECDSA | raw ECDSA | raw ECDSA |
 
 ## Nguồn
 
