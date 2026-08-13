@@ -32,38 +32,110 @@ Ta dựng một CA đứng trên nền đó:
 
 ## Mô hình
 
-```
-        ┌────────── ENROLL (1 lần / lần cài app) ───────────┐
+Enroll của hai nền tảng khác nhau về bản chất, vẽ chung một sơ đồ là sai. Runtime thì giống hệt nhau.
 
-   Mobile App                    BotGuard (CA)         Apple/Google/Huawei
+### Enroll — Android
+
+```
+   Mobile App                    BotGuard (CA)               Google
         │                              │                        │
-   B1   │── xin challenge ────────────►│                        │
-        │◄── nonce, TTL ngắn ──────────│                        │
+   A1   │── xin challenge ────────────►│                        │
+        │◄── nonce, TTL 300s ──────────│                        │
         │                              │                        │
-   B2   │  sinh keypair Ed25519 BẰNG SOFTWARE, app tự giữ       │
+   A2   │  sinh keypair Ed25519 bằng software, app tự giữ       │
+        │  device_id = Settings.Secure.ANDROID_ID               │
         │  chal_bind = H(nonce ‖ device_id ‖ pubEd)             │
         │                              │                        │
-   B3   │── xin vendor attest, bind vào chal_bind ─────────────►│
-        │◄── attestation đã ký, kèm chain lên root CA ──────────│
+   A3   │  TEE sinh khoá tạm + tự ký chain attestation          │
+        │  chứa chal_bind — KHÔNG gọi mạng lần nào              │
         │                              │                        │
-   B4   │── enroll: attestation + pubEd + PoP ─►│                │
-        │                              │ verify chain lên root  │
-        │                              │ challenge khớp?        │
-        │                              │ đúng app?              │
-        │                              │ ── tín hiệu máy ─────  │
-        │                              │ verifiedBootState      │
-        │                              │ deviceLocked           │
-        │                              │ Play Integrity verdict │
-        │                              │ ──► tính TRUST         │
+   A4   │── xin Play Integrity, nonce = chal_bind ─────────────►│
+        │◄── JWS token, server Google ký ───────────────────────│
         │                              │                        │
-        │◄── Device Certificate ───────│ ✅ ký bằng CA key      │
-        │    chứa sub + pubEd + trust  │                        │
+   A5   │── enroll ───────────────────►│                        │
+        │                              │ chain → Google root    │
+        │                              │ PI token → Google      │
+        │                              │ chal_bind khớp cả hai? │
+        │                              │ package + digest đúng? │
+        │                              │ boot, locked, verdict  │
+        │                              │ ──► trust              │
+        │                              │ ──► sub = HMAC(k_sub,…)│
+        │                              │                        │
+        │◄── cert: sub, pubEd, trust ──│ ✅ ký bằng CA key      │
+```
 
+**Hai tín hiệu độc lập, hai bên ký khác nhau.** Chain attestation do TEE của chính chiếc máy ký; Play Integrity token do server Google ký. Không cái nào chứa cái nào — verify riêng, rồi mới gộp lại tính `trust`.
 
-        ┌──────────── RUNTIME (mỗi request) ──────────────┐
+**A3 không gọi mạng lần nào.** Attestation key đã nằm sẵn trong TEE từ trước, Google cấp cho máy qua RKP độc lập với enroll của mình. Hệ quả: Google không đếm được số lần attest, cũng không rate-limit được. Quota duy nhất phải để ý là Play Integrity ở A4 — **5 token/phút/instance**.
 
-            BotGuard KHÔNG có mặt. Phần cứng cũng KHÔNG.
+A5 gửi lên sáu thứ:
 
+| Trường | Là gì | Ai ký |
+|---|---|---|
+| `nonce` | challenge lấy ở A1 | — |
+| `device_id` | SSAID. Server cần nó để **tính lại `chal_bind`** | — app tự khai |
+| `pubEd` | public key Ed25519 | — |
+| `chain` | X.509 chain attestation | **TEE của máy** |
+| `pi_token` | Play Integrity token | **Server Google** |
+| `pop` | `Ed25519_sign(privEd, "botguard-pop-v1" ‖ nonce)` | app |
+
+Server tự dựng lại `chal_bind = H(nonce ‖ device_id ‖ pubEd)` từ ba trường đầu, rồi đối chiếu với `attestationChallenge` trong chain **và** nonce trong `pi_token`. Khớp cả hai thì mới chắc `device_id` lẫn `pubEd` đúng là thứ chiếc máy đó công bố, không bị tráo trên đường truyền.
+
+**PoP (Proof of Possession)** chứng minh app đang thực sự cầm `privEd`, chứ không phải nhặt đâu đó một public key rồi khai lên. Ở đây nó là lớp phụ — `pubEd` vốn đã nằm dưới chữ ký TEE qua `chal_bind` — nhưng giữ vì nó bắt được lỗi SDK gửi nhầm `pubEd` không khớp `privEd`. Không có nó thì cert vẫn cấp bình thường rồi **mọi request sau đó verify fail ở phía khách**, hỏng âm thầm và rất khó truy.
+
+### Enroll — iOS
+
+```
+   Mobile App                    BotGuard (CA)                Apple
+        │                              │                        │
+   I1   │── xin challenge ────────────►│                        │
+        │◄── nonce, TTL 300s ──────────│                        │
+        │                              │                        │
+   I2   │  sinh keypair Ed25519 bằng software, app tự giữ       │
+        │  KHÔNG có device_id nào ổn định                       │
+        │  chal_bind = H(nonce ‖ pubEd)                         │
+        │                              │                        │
+   I3   │  generateKey() → keyId                                │
+        │  app KHÔNG biết public key của chính nó               │
+        │                              │                        │
+   I4   │── attestKey(keyId, chal_bind) ───────────────────────►│
+        │◄── attestation CBOR: x5c, receipt, authData ──────────│
+        │                              │                        │
+   I5   │── enroll ───────────────────►│                        │
+        │                              │ verify x5c → Apple root│
+        │                              │ OID …100.8.2 == nonce? │
+        │                              │ SHA256(pub) == keyId?  │
+        │                              │ rpIdHash == App ID?    │
+        │                              │ counter == 0?          │
+        │                              │                        │
+        │                              │── receipt ────────────►│
+        │                              │◄── risk metric ────────│
+        │                              │ ──► trust ≤ medium     │
+        │                              │ ──► sub = ??? (Q3)     │
+        │                              │                        │
+        │◄── cert: sub, pubEd, trust ──│ ✅ ký bằng CA key      │
+```
+
+Bốn chỗ khác Android, và cả bốn đều là điểm yếu:
+
+| | Android | iOS |
+|---|---|---|
+| Attestation có gọi mạng | ❌ local | ✅ `attestKey()` gọi server Apple |
+| Giới hạn số lần attest | không có | **1 lần / lần cài**. Apple đếm, và coi số lớn là tín hiệu gian lận |
+| Tín hiệu root/jailbreak | Play Integrity | **không có gì.** App Attest mù với jailbreak |
+| `device_id` ổn định | SSAID | **không có** → `sub` chưa có lời giải, xem Q3 |
+
+Một chỗ nữa dễ vấp ở I3: **app iOS không biết public key của chính nó**, `generateKey()` chỉ trả về `keyId`. Public key chỉ xuất hiện ở phía server, bên trong credCert. Nên payload enroll của iOS không phải CSR, và server phải tự ghép pubkey ra từ chain.
+
+`receipt` là thứ duy nhất Apple cho thêm: CA đổi nó với server Apple lấy **risk metric** — số khoá đã attest của chiếc máy đó. Bất thường cao = tín hiệu device farm. Nhưng user hay gỡ/cài lại app cũng đẩy con số này lên, nên đây là tín hiệu yếu, không dùng làm căn cứ chặn.
+
+Thiếu cả verified boot lẫn tín hiệu jailbreak, nên cap của iOS là `trust: medium`.
+
+### Runtime — chung cho cả hai
+
+**BotGuard không có mặt ở đây. Phần cứng cũng không.**
+
+```
    Mobile App                                  API Gateway của khách
         │                                                │
         │─ request + cert + chữ ký Ed25519 ─────────────►│
@@ -80,7 +152,7 @@ Bước 1–3 là hai phép verify Ed25519 và một phép so sánh thời gian.
 
 ### `trust` — tín hiệu máy, và chỉ Android có đủ
 
-Ở B4, CA đọc được trạng thái máy từ **dữ liệu do Apple/Google/Huawei ký**, không phải do app tự khai. Ba mức rời rạc, không phải điểm số 0–100 — để còn giải thích được vì sao một máy bị tụt hạng:
+Ở A5 / I5, CA đọc được trạng thái máy từ **dữ liệu do Apple/Google/Huawei ký**, không phải do app tự khai. Ba mức rời rạc, không phải điểm số 0–100 — để còn giải thích được vì sao một máy bị tụt hạng:
 
 | `trust` | Điều kiện |
 |---|---|
