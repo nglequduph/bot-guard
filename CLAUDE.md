@@ -27,21 +27,33 @@ Repo này là doc-only: không có code, mọi thứ là thiết kế để bàn
 
 ## Diagram
 
-Sequence diagram ba bên — cố định lifeline ở **cột 8 / 39 / 64**:
+Sequence diagram ba bên — lifeline cố định ở **cột 8 / 53 / 78**:
 
 ```
-   Bên trái                      Bên giữa                 Bên phải
-        │                              │                        │
-   A1   │── gọi ─────────────────────►│                        │
-        │◄── trả về ───────────────────│                        │
-        │                              │ việc làm ở bên giữa    │
+   Bên trái                                    Bên giữa                Bên phải
+        │                                            │                        │
+   A1   │── gọi ────────────────────────────────────►│                        │
+        │◄── trả về ─────────────────────────────────│                        │
+        │                                            │                        │
+   A2   │──┐ việc chạy ngay trong máy                │                        │
+        │◄─┘ dòng hai của cùng việc đó               │                        │
+        │                                            │                        │
+   A3   │── gọi thẳng ra ngoài ─────────────────────────────────────────────►│
+        │                                            │── bên giữa gọi ra ───►│
 ```
+
+**Ba luật, cả ba đều từ lỗi đã mắc:**
+
+1. **Thao tác cục bộ vẽ bằng self-loop `──┐ / ◄─┘`, giữ nguyên lifeline các bên khác.** Kéo ngang xoá mất lifeline thì người đọc tưởng ba bên cùng làm.
+2. **Lời gọi mạng phải là mũi tên.** Viết thành chữ trong cột là giấu mất một round-trip — kể cả khi bên gọi là server của mình.
+3. **Thao tác không ra mạng thì không được có mũi tên ra ngoài.** Vẽ ngược lại là sai về bản chất, không phải sai thẩm mỹ.
+
+Còn lại:
 
 - Đánh số bước theo nền tảng: `A1…An` cho Android, `I1…In` cho iOS.
-- Thao tác **cục bộ** thì vẽ chiếm ngang, **không** có mũi tên sang cột khác. Vẽ mũi tên ra ngoài cho một thao tác không gọi mạng là sai.
-- `✅ ❌ ⚠️` chiếm **2 cột** khi căn lề. Kiểm lại bằng script, đừng đếm tay.
+- `✅ ❌ ⚠️` chiếm **2 cột** khi căn lề. Sinh bằng script rồi assert, đừng đếm tay.
 - Không dùng box hở bụng kiểu `┌── TIÊU ĐỀ ──┐`. Dùng heading markdown.
-- Diagram sai còn tệ hơn không có diagram. Vẽ xong phải rà lại từng mũi tên: ai ký, ai gọi, có ra mạng không.
+- Vẽ xong rà lại từng mũi tên: **ai gọi, ai ký, có ra mạng không.** Diagram sai tệ hơn không có diagram.
 
 ## Khi nào tách file
 
@@ -51,7 +63,7 @@ Sequence diagram ba bên — cố định lifeline ở **cột 8 / 39 / 64**:
 
 Đặt tên `docs/NN-chu-de.md`, thêm một dòng vào bảng §Doc của README.
 
-Nội dung trùng nhau giữa hai file thì **giữ một chỗ, chỗ kia link sang** — kèm số mục, ví dụ `[docs/android.md §5](docs/android.md)`.
+Nội dung trùng nhau giữa hai file thì **giữ một chỗ, chỗ kia link sang** — kèm số mục, ví dụ `[docs/01 §3.1](docs/01-platform-feasibility.md)`.
 
 ## Thuật ngữ
 

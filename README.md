@@ -37,31 +37,32 @@ Enroll của hai nền tảng khác nhau về bản chất, vẽ chung một sơ
 ### Enroll — Android
 
 ```
-   Mobile App                    BotGuard (CA)               Google
-        │                              │                        │
-   A1   │── xin challenge ────────────►│                        │
-        │◄── nonce, TTL 300s ──────────│                        │
-        │                              │                        │
-   A2   │  sinh keypair Ed25519 bằng software, app tự giữ       │
-        │  device_id = Settings.Secure.ANDROID_ID               │
-        │  chal_bind = H(nonce ‖ device_id ‖ pubEd)             │
-        │                              │                        │
-   A3   │  TEE sinh khoá tạm + tự ký chain attestation          │
-        │  chứa chal_bind — KHÔNG gọi mạng lần nào              │
-        │                              │                        │
-   A4   │── xin Play Integrity, nonce = chal_bind ─────────────►│
-        │◄── JWS token, server Google ký ───────────────────────│
-        │                              │                        │
-   A5   │── enroll ───────────────────►│                        │
-        │                              │ chain → Google root    │
-        │                              │ PI token → Google      │
-        │                              │ chal_bind khớp cả hai? │
-        │                              │ package + digest đúng? │
-        │                              │ boot, locked, verdict  │
-        │                              │ ──► trust              │
-        │                              │ ──► sub = HMAC(k_sub,…)│
-        │                              │                        │
-        │◄── cert: sub, pubEd, trust ──│ ✅ ký bằng CA key      │
+   Mobile App                                  BotGuard (CA)               Google
+        │                                            │                        │
+   A1   │── xin challenge ──────────────────────────►│                        │
+        │◄── nonce, TTL 300s ────────────────────────│                        │
+        │                                            │                        │
+   A2   │──┐ sinh keypair Ed25519 bằng software      │                        │
+        │  │ device_id = ANDROID_ID (SSAID)          │                        │
+        │◄─┘ chal_bind = H(nonce ‖ device_id ‖ pubEd)│                        │
+        │                                            │                        │
+   A3   │──┐ TEE sinh khoá tạm, tự ký attestation    │                        │
+        │◄─┘ chain chứa chal_bind — KHÔNG ra mạng    │                        │
+        │                                            │                        │
+   A4   │── xin Play Integrity, nonce = chal_bind ───────────────────────────►│
+        │◄── JWS token, server Google ký ─────────────────────────────────────│
+        │                                            │                        │
+   A5   │── enroll ─────────────────────────────────►│                        │
+        │                                            │ verify chain (offline) │
+        │                                            │ chal_bind khớp cả hai? │
+        │                                            │ package + digest đúng? │
+        │                                            │── decode PI token ────►│
+        │                                            │── CRL check ──────────►│
+        │                                            │◄── verdict + status ───│
+        │                                            │ ──► trust              │
+        │                                            │ ──► sub = HMAC(k_sub,…)│
+        │                                            │                        │
+        │◄── cert: sub, pubEd, trust ────────────────│ ✅ ký bằng CA key      │
 ```
 
 **Hai tín hiệu độc lập, hai bên ký khác nhau.** Chain attestation do TEE của chính chiếc máy ký; Play Integrity token do server Google ký. Không cái nào chứa cái nào — verify riêng, rồi mới gộp lại tính `trust`.
@@ -86,34 +87,33 @@ Server tự dựng lại `chal_bind = H(nonce ‖ device_id ‖ pubEd)` từ ba 
 ### Enroll — iOS
 
 ```
-   Mobile App                    BotGuard (CA)                Apple
-        │                              │                        │
-   I1   │── xin challenge ────────────►│                        │
-        │◄── nonce, TTL 300s ──────────│                        │
-        │                              │                        │
-   I2   │  sinh keypair Ed25519 bằng software, app tự giữ       │
-        │  KHÔNG có device_id nào ổn định                       │
-        │  chal_bind = H(nonce ‖ pubEd)                         │
-        │                              │                        │
-   I3   │  generateKey() → keyId                                │
-        │  app KHÔNG biết public key của chính nó               │
-        │                              │                        │
-   I4   │── attestKey(keyId, chal_bind) ───────────────────────►│
-        │◄── attestation CBOR: x5c, receipt, authData ──────────│
-        │                              │                        │
-   I5   │── enroll ───────────────────►│                        │
-        │                              │ verify x5c → Apple root│
-        │                              │ OID …100.8.2 == nonce? │
-        │                              │ SHA256(pub) == keyId?  │
-        │                              │ rpIdHash == App ID?    │
-        │                              │ counter == 0?          │
-        │                              │                        │
-        │                              │── receipt ────────────►│
-        │                              │◄── risk metric ────────│
-        │                              │ ──► trust ≤ medium     │
-        │                              │ ──► sub = ??? (Q3)     │
-        │                              │                        │
-        │◄── cert: sub, pubEd, trust ──│ ✅ ký bằng CA key      │
+   Mobile App                                  BotGuard (CA)                Apple
+        │                                            │                        │
+   I1   │── xin challenge ──────────────────────────►│                        │
+        │◄── nonce, TTL 300s ────────────────────────│                        │
+        │                                            │                        │
+   I2   │──┐ sinh keypair Ed25519 bằng software      │                        │
+        │  │ KHÔNG có device_id nào ổn định          │                        │
+        │◄─┘ chal_bind = H(nonce ‖ pubEd)            │                        │
+        │                                            │                        │
+   I3   │──┐ generateKey() → keyId                   │                        │
+        │◄─┘ app KHÔNG biết pubkey của chính nó      │                        │
+        │                                            │                        │
+   I4   │── attestKey(keyId, chal_bind) ─────────────────────────────────────►│
+        │◄── attestation CBOR: x5c, receipt, authData ────────────────────────│
+        │                                            │                        │
+   I5   │── enroll ─────────────────────────────────►│                        │
+        │                                            │ verify x5c (offline)   │
+        │                                            │ OID …100.8.2 == nonce? │
+        │                                            │ SHA256(pub) == keyId?  │
+        │                                            │ rpIdHash == App ID?    │
+        │                                            │ counter == 0?          │
+        │                                            │── receipt ────────────►│
+        │                                            │◄── risk metric ────────│
+        │                                            │ ──► trust ≤ medium     │
+        │                                            │ ──► sub = ??? (Q3)     │
+        │                                            │                        │
+        │◄── cert: sub, pubEd, trust ────────────────│ ✅ ký bằng CA key      │
 ```
 
 Bốn chỗ khác Android, và cả bốn đều là điểm yếu:
@@ -165,7 +165,7 @@ Nó gánh hai việc, cả hai đều thiết yếu cho bài toán Sybil:
 - **Quyết định `sub` có tin được không.** `device_id` là thứ app tự đọc rồi tự khai — bản thân nó vô giá trị. Chỉ khi boot xanh **và** Play Integrity đạt thì mới suy ra được không ai inject vào tiến trình → code app chạy nguyên vẹn → giá trị nó khai là thật. `trust: low` thì `sub` phải cấp random và khách từ chối cho lấy suất (Q4).
 - **Bắt được máy bị root *sau* khi enroll.** Mỗi lần renew là một lần attest lại. Máy root giữa chừng thì lần renew kế tiếp tụt xuống `low`. Cửa sổ lọt = TTL cert. Đây là lý do renew phải attest lại chứ không chỉ kéo dài hạn dùng — và là lý do TTL 24h chứ không phải một tháng.
 
-Chi tiết cách tính và từng trường trong attestation: [docs/android.md §3–§6](docs/android.md).
+Chi tiết từng trường trong attestation và cách verify: [docs/01 §2](docs/01-platform-feasibility.md).
 
 ### `sub` phải ổn định qua các lần cấp
 
@@ -252,7 +252,7 @@ Sơ đồ trên là mẫu số chung. Vì runtime đã đồng nhất, chỗ kh�
 
 Hai hệ quả:
 
-- **iOS không có đường phát hiện jailbreak.** Mà `device_id` chỉ tin được khi máy sạch ([docs/android §5](docs/android.md)). Nghĩa là nhóm iOS luôn yếu hơn về chống Sybil, và cap ở `medium`.
+- **iOS không có đường phát hiện jailbreak.** Mà `device_id` chỉ tin được khi máy sạch — xem [§`trust`](#trust--tín-hiệu-máy-và-chỉ-android-có-đủ). Nghĩa là nhóm iOS luôn yếu hơn về chống Sybil, và cap ở `medium`.
 - **Trust anchor phải chọn theo hãng máy, không phải một root cố định.** Máy Huawei hậu 2019 không được Google GMS-certify nên attestation của nó gần như chắc chắn neo vào PKI của Huawei. Mọi thư viện verify Android sẵn có đều hard-code Google root và sẽ từ chối thẳng máy Huawei.
 
 Chi tiết từng API, OID, root CA và những chỗ chưa xác minh được: [docs/01-platform-feasibility.md](docs/01-platform-feasibility.md).
@@ -411,6 +411,5 @@ Quy ước cho toàn bộ doc trong repo: thuật ngữ kỹ thuật **giữ ngu
 | Doc | Nội dung |
 |---|---|
 | [docs/01-platform-feasibility.md](docs/01-platform-feasibility.md) | Điều tra khả thi iOS/Android/Huawei — API, OID, root CA, ràng buộc |
-| [docs/android.md](docs/android.md) | Nháp thiết kế SDK Android + luồng verify ở CA |
 
 Viết tiếp sau khi chốt Q3: protocol/API, spec verify từng nền tảng, thiết kế Go, SDK, threat model.
