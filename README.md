@@ -181,6 +181,26 @@ Luồng gốc: [Establishing your app's integrity](https://developer.apple.com/d
 | Tín hiệu root/jailbreak | `boot` + `locked` do TEE ký | **không có gì** |
 | `device_id` ổn định | SSAID, OS cấp | IDFV + Keychain, app tự giữ |
 
+I5 gửi lên năm thứ:
+
+| Trường | Là gì | Ai ký |
+|---|---|---|
+| `nonce` | challenge lấy ở I1 | — |
+| `device_id` | IDFV lấy từ Keychain | — app tự khai |
+| `pubEd` | public key Ed25519 | — |
+| `keyId` | chuỗi `generateKey()` trả về | — |
+| `attestation` | object CBOR từ `attestKey()`: `x5c`, `receipt`, `authData` | **Apple** |
+
+Server không nhận `chal_bind` — nó tự dựng lại từ ba trường đầu rồi so với extension trong credCert:
+
+```
+chal_bind    = H(nonce ‖ device_id ‖ pubEd)
+nonce_apple  = SHA256(authData ‖ chal_bind)
+so với OID 1.2.840.113635.100.8.2 trong credCert
+```
+
+Khớp thì Apple đã ký xác nhận **đúng máy đó, đúng app đó, đã công bố `device_id` và `pubEd` này**. Hai check còn lại dùng `keyId` và `rpIdHash`: `SHA256(pubkey trong credCert) == keyId`, và `SHA256(App ID) == rpIdHash`.
+
 **I5 không gọi Apple.** Verify `x5c` là offline, [root CA của Apple](https://www.apple.com/certificateauthority/private/) pin sẵn giống Android. Thứ tự verify sáu bước theo đúng [quy định của Apple](https://developer.apple.com/documentation/devicecheck/validating-apps-that-connect-to-your-server). Lời gọi ra ngoài duy nhất của cả luồng là `attestKey()` ở I4, và do **app** gọi.
 
 **`device_id` trên iOS** — Apple không cấp device identifier, nên SDK tự dựng:
@@ -197,6 +217,14 @@ Luồng gốc: [Establishing your app's integrity](https://developer.apple.com/d
 | Không thấy Keychain → cấp mới, **im lặng** | Keychain sống sót qua gỡ app là hành vi **không có tài liệu bảo đảm** — Apple từng thử đổi ở iOS 10.3 beta rồi rollback |
 
 Vòng đời kết quả ngang SSAID: giữ qua gỡ/cài lại, đổi khi factory reset, đổi khi restore sang máy mới.
+
+`generateKey()` **luôn sinh key mới** mỗi lần gọi, không có API lấy key cũ. Nên gọi một lần cho mỗi lần cài rồi lưu `keyId` lại:
+
+| | `generateKey` | `attestKey` | `generateAssertion` |
+|---|---|---|---|
+| Enroll lần đầu | ✅ | ✅ | — |
+| **Renew** | ❌ | ❌ | ✅ |
+| Re-enroll vì `invalidKey` | ✅ | ✅ | — |
 
 **App iOS không biết public key của chính nó** — [`generateKey()`](https://developer.apple.com/documentation/devicecheck/dcappattestservice/generatekey(completionhandler:)) chỉ trả `keyId`. Public key chỉ xuất hiện phía server, trong credCert. Nên payload enroll của iOS không phải CSR; server tự ghép pubkey ra từ chain.
 
