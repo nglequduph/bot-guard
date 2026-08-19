@@ -1,90 +1,147 @@
 # bot-guard
 
-Microservice **độc lập** làm một việc: **cấp cert cho thiết bị**, sau khi phần cứng của máy đã chứng minh được nó là máy thật chạy đúng app.
+Microservice **độc lập** cấp cert cho thiết bị, sau khi phần cứng của máy chứng minh được nó là máy thật chạy đúng app.
 
-Không đứng trong đường đi của traffic. Khách cầm public key của mình rồi tự verify ở API Gateway của họ.
+Không đứng trong đường traffic. Khách cầm public key của mình rồi tự verify ở API Gateway của họ.
 
-## Mục tiêu ứng dụng
+Doc này mô tả đúng ba luồng. Mọi thứ khác chốt sau.
 
-Bài toán cụ thể: **một hành động nhạy cảm chỉ được tính một lần cho một chiếc máy thật.** Đăng ký lottery, giành suất, tạo tài khoản, nhận ưu đãi — thứ mà giá trị nằm ở chỗ *đếm được đầu người*, không phải ở chỗ chặn được lưu lượng.
+| Luồng | Khi nào | Có gọi attestation không | Có ra mạng không |
+|---|---|---|---|
+| **Enroll** | lần đầu, hoặc mất khoá | ✅ | Android: **chỉ CA** · iOS: CA + `attestKey()` từ app |
+| **Renew** | cert còn 6h thì tự chạy background | ✅ Android · ⚠️ iOS chỉ assertion | **chỉ CA**, cả hai |
+| **Send request** | mỗi request | ❌ | ❌ chỉ đi tới server khách |
 
-Nói cách khác, cái phải chặn là **Sybil**: một kẻ tạo ra nhiều identity. Không phải throughput, không phải lạm dụng API nói chung.
+Cert TTL **24 giờ**, SDK tự renew background khi còn **6 giờ**. Qua mọi lần renew, ba thứ **không đổi**: `privEd`/`pubEd`, `sub`, `device_id`.
 
-> **Đây là câu chốt định hướng toàn bộ thiết kế.** Mọi đánh đổi bên dưới đọc theo nó, và nhiều thứ trông như lỗ hổng bảo mật thì với mục tiêu này lại vô hại. Xem [§Vì sao trích được key vẫn không sao](#vì-sao-trích-được-key-vẫn-không-sao).
+---
 
-## Vấn đề
+## 1. Android
 
-Backend không phân biệt được request đến từ app thật hay từ `curl`. Hệ quả: một người chạy script đăng ký mười nghìn suất.
-
-Các cách chống hiện tại đều thủng vì **kiểm tra ở phía client** — root detection, API key nhúng trong app, device fingerprint. Mà client thì attacker kiểm soát hoàn toàn. Bất cứ thứ gì app tự kiểm tra rồi tự báo cáo, attacker đều sửa được.
-
-## Ý tưởng
-
-Lôi bên thứ ba vào cuộc. **Apple, Google và Huawei đều đã có sẵn hạ tầng hardware attestation** — họ ký xác nhận rằng một chiếc máy thật, chạy đúng app chưa bị sửa, đã nói ra một câu cụ thể. Chữ ký của họ thì attacker không giả được.
-
-Ta dựng một CA đứng trên nền đó:
-
-1. **Attestation chỉ dùng một lần lúc cấp cert**, không dùng mỗi request. Runtime không gọi ra ngoài → nhanh, không tốn quota, không phụ thuộc uptime của họ.
-2. **Khoá ký request là khoá phần mềm do app tự giữ.** Phần cứng chỉ đứng ra bảo chứng nó *một lần* lúc enroll. Xem [§Hai vai, hai khoá](#hai-vai-hai-khoá).
-3. **`sub` dẫn xuất từ máy, không phải từ khoá.** `sub = HMAC(k_sub, device_id ‖ app_id)` — một máy ra đúng một `sub`, dù có bao nhiêu bản sao khoá.
-4. **Verify stateless bằng một public key.** Không query DB, không gọi ra ngoài, không giữ state. Chỗ nào cũng verify được.
-5. **Mình không đứng trong đường traffic.** Khách verify tại API Gateway của họ. Mình không thấy dữ liệu của họ, không thêm latency, không thành SPOF.
-
-## Mô hình
-
-Enroll của hai nền tảng khác nhau về bản chất, vẽ chung một sơ đồ là sai. Runtime thì giống hệt nhau.
-
-### Enroll — Android
+### Enroll
 
 ```
-   Mobile App                                  BotGuard (CA)               Google
-        │                                            │                        │
-   A1   │── xin challenge ──────────────────────────►│                        │
-        │◄── nonce, TTL 300s ────────────────────────│                        │
-        │                                            │                        │
-   A2   │──┐ sinh keypair Ed25519 bằng software      │                        │
-        │  │ device_id = ANDROID_ID (SSAID)          │                        │
-        │◄─┘ chal_bind = H(nonce ‖ device_id ‖ pubEd)│                        │
-        │                                            │                        │
-   A3   │──┐ TEE sinh khoá tạm, tự ký attestation    │                        │
-        │◄─┘ chain chứa chal_bind — KHÔNG ra mạng    │                        │
-        │                                            │                        │
-   A4   │── xin Play Integrity, nonce = chal_bind ───────────────────────────►│
-        │◄── JWS token, server Google ký ─────────────────────────────────────│
-        │                                            │                        │
-   A5   │── enroll ─────────────────────────────────►│                        │
-        │                                            │ verify chain (offline) │
-        │                                            │ chal_bind khớp cả hai? │
-        │                                            │ package + digest đúng? │
-        │                                            │── decode PI token ────►│
-        │                                            │── CRL check ──────────►│
-        │                                            │◄── verdict + status ───│
-        │                                            │ ──► trust              │
-        │                                            │ ──► sub = HMAC(k_sub,…)│
-        │                                            │                        │
-        │◄── cert: sub, pubEd, trust ────────────────│ ✅ ký bằng CA key      │
+   Mobile App                                  BotGuard (CA)
+        │                                            │
+   A1   │── xin challenge ──────────────────────────►│
+        │◄── nonce, TTL 300s ────────────────────────│
+        │                                            │
+   A2   │──┐ sinh keypair Ed25519 bằng software      │
+        │  │ device_id = ANDROID_ID (SSAID)          │
+        │◄─┘ chal_bind = H(nonce ‖ device_id ‖ pubEd)│
+        │                                            │
+   A3   │──┐ TEE sinh khoá tạm, tự ký attestation    │
+        │◄─┘ chain chứa chal_bind — KHÔNG ra mạng    │
+        │                                            │
+   A4   │── enroll ─────────────────────────────────►│
+        │                                            │──┐ verify chain lên root Google — offline
+        │                                            │  │ chal_bind khớp?
+        │                                            │  │ package + digest đúng?
+        │                                            │  │ CRL — đọc cache local
+        │                                            │  │ trust
+        │                                            │◄─┘ sub = H(device_id…)
+        │                                            │
+        │◄── cert: sub, pubEd, trust ────────────────│ ✅ ký bằng CA key
 ```
 
-**Hai tín hiệu độc lập, hai bên ký khác nhau.** Chain attestation do TEE của chính chiếc máy ký; Play Integrity token do server Google ký. Không cái nào chứa cái nào — verify riêng, rồi mới gộp lại tính `trust`.
+**Enroll Android không gọi ra ngoài lần nào** — chỉ hai lời gọi tới CA của mình. Attestation key nằm sẵn trong TEE, Google cấp qua [RKP](https://source.android.com/docs/core/ota/modular-system/remote-key-provisioning) độc lập với enroll.
 
-**A3 không gọi mạng lần nào.** Attestation key đã nằm sẵn trong TEE từ trước, Google cấp cho máy qua RKP độc lập với enroll của mình. Hệ quả: Google không đếm được số lần attest, cũng không rate-limit được. Quota duy nhất phải để ý là Play Integrity ở A4 — **5 token/phút/instance**.
+Cơ chế A3: [`setAttestationChallenge(chal_bind)`](https://developer.android.com/reference/android/security/keystore/KeyGenParameterSpec.Builder#setAttestationChallenge(byte[])) lúc sinh khoá → `getCertificateChain()` trả về leaf (extension `1.3.6.1.4.1.11129.2.1.17` chứa `chal_bind`, `sec`, `boot`, `locked`, `patch` — [schema đầy đủ](https://source.android.com/docs/security/features/keystore/attestation#schema)) → intermediate → **Google root**. Challenge đóng băng lúc sinh khoá, không sửa được sau.
 
-A5 gửi lên sáu thứ:
+Hệ quả: không quota, không rate limit, không phụ thuộc uptime của ai. Peak bao nhiêu enroll/giây cũng chịu được.
+
+A4 gửi lên năm thứ:
 
 | Trường | Là gì | Ai ký |
 |---|---|---|
 | `nonce` | challenge lấy ở A1 | — |
-| `device_id` | SSAID. Server cần nó để **tính lại `chal_bind`** | — app tự khai |
+| `device_id` | [SSAID](https://developer.android.com/reference/android/provider/Settings.Secure#ANDROID_ID). Server cần để **tính lại `chal_bind`** | — app tự khai |
 | `pubEd` | public key Ed25519 | — |
 | `chain` | X.509 chain attestation | **TEE của máy** |
-| `pi_token` | Play Integrity token | **Server Google** |
 | `pop` | `Ed25519_sign(privEd, "botguard-pop-v1" ‖ nonce)` | app |
 
-Server tự dựng lại `chal_bind = H(nonce ‖ device_id ‖ pubEd)` từ ba trường đầu, rồi đối chiếu với `attestationChallenge` trong chain **và** nonce trong `pi_token`. Khớp cả hai thì mới chắc `device_id` lẫn `pubEd` đúng là thứ chiếc máy đó công bố, không bị tráo trên đường truyền.
+Server dựng lại `chal_bind` từ ba trường đầu rồi so với `attestationChallenge` trong chain. Khớp thì `device_id` lẫn `pubEd` mới chắc là thứ máy đó công bố.
 
-**PoP (Proof of Possession)** chứng minh app đang thực sự cầm `privEd`, chứ không phải nhặt đâu đó một public key rồi khai lên. Ở đây nó là lớp phụ — `pubEd` vốn đã nằm dưới chữ ký TEE qua `chal_bind` — nhưng giữ vì nó bắt được lỗi SDK gửi nhầm `pubEd` không khớp `privEd`. Không có nó thì cert vẫn cấp bình thường rồi **mọi request sau đó verify fail ở phía khách**, hỏng âm thầm và rất khó truy.
+`pop` là lớp phụ — `pubEd` vốn đã nằm dưới chữ ký TEE qua `chal_bind`. Giữ vì nó bắt được lỗi SDK gửi nhầm `pubEd` không khớp `privEd`; không có nó thì cert vẫn cấp rồi **mọi request sau đó fail ở phía khách**, hỏng âm thầm.
 
-### Enroll — iOS
+CA verify hoàn toàn offline:
+
+| Việc | Cách |
+|---|---|
+| Verify chain | Root CA của Google pin sẵn trong binary. Toán chữ ký thuần, không hỏi ai |
+| CRL | [`android.googleapis.com/attestation/status`](https://developer.android.com/privacy-and-security/security-key-attestation#certificate_status) là file JSON tĩnh — kéo về cache, refresh nền theo lịch. **Google down không chặn enroll** |
+| Tính `trust`, `sub` | input đã có đủ trong chain |
+
+### Renew — cert hết hạn
+
+**Giống hệt enroll, chỉ khác A2'** — đọc lại `privEd` cũ thay vì sinh mới. Khoá attestation vẫn phải sinh mới, vì challenge đóng băng lúc sinh khoá, không nhét nonce mới vào khoá cũ được.
+
+```
+   Mobile App                                  BotGuard (CA)
+        │                                            │
+   A1'  │── xin challenge renew ────────────────────►│
+        │◄── nonce, TTL 300s ────────────────────────│
+        │                                            │
+   A2'  │──┐ đọc lại privEd cũ — KHÔNG sinh khoá mới │
+        │◄─┘ chal_bind = H(nonce ‖ device_id ‖ pubEd)│
+        │                                            │
+   A3'  │──┐ TEE sinh khoá tạm MỚI, ký attestation   │
+        │◄─┘ chain mới, chal_bind mới                │
+        │                                            │
+   A4'  │── renew ──────────────────────────────────►│
+        │                                            │──┐ verify y hệt A4
+        │                                            │  │ device_id có đúng máy đã enroll không?
+        │                                            │◄─┘ trust TÍNH LẠI
+        │◄── cert mới: cùng sub, cùng pubEd ─────────│
+```
+
+### Trust level
+
+Ở A4 và A4', CA đọc trạng thái máy từ **dữ liệu do TEE ký**, không phải do app tự khai. Ba mức rời rạc, không phải điểm số 0–100 — để còn giải thích được vì sao một máy bị tụt hạng.
+
+| `trust` | Điều kiện |
+|---|---|
+| `high` | `sec ∈ {tee, strongbox}` + `boot: green` + `locked: true` + `attestationApplicationId` khớp |
+| `medium` | hardware-backed nhưng `boot: yellow`, hoặc keymaster cũ không có trường boot |
+| `low` | `boot: orange/red`, `locked: false`, hoặc `sec: software` |
+
+Lý do cụ thể đi kèm trong [`reasons`](#reasons).
+
+Tên rút gọn trong doc ↔ tên thật trong [RootOfTrust](https://source.android.com/docs/security/features/keystore/attestation#schema):
+
+| Doc | Trường ASN.1 | Nguồn |
+|---|---|---|
+| `sec` | `attestationSecurityLevel` | [schema](https://source.android.com/docs/security/features/keystore/attestation#schema) |
+| `boot` | `verifiedBootState` — `Verified` / `SelfSigned` / `Unverified` / `Failed` | [verified boot](https://source.android.com/docs/security/features/verifiedboot) |
+| `locked` | `deviceLocked` — bootloader còn khoá hay không | [schema](https://source.android.com/docs/security/features/keystore/attestation#schema) |
+| `patch` | `osPatchLevel` | [schema](https://source.android.com/docs/security/features/keystore/attestation#schema) |
+
+**Bắt được máy bị root *sau* khi enroll.** Mỗi lần renew là một lần đo lại, cửa sổ lọt tối đa = TTL cert. Đây là lý do TTL 24h chứ không phải một tháng.
+
+### Khoá attestation bị trích
+
+Đòn duy nhất phá được chain: attacker trích được khoá attestation của một TEE thật rồi **mint chain ngay trên server** — `boot: green`, `device_id` bịa tuỳ ý, không cần chiếc máy nào. Mỗi `device_id` bịa ra là một `sub` mới giá 0 đồng, tức vỡ toàn tập.
+
+Lớp chặn ở v1 là **CRL**, và chỉ có nó — chỉ bắt được khoá Google đã biết là rò:
+
+| | |
+|---|---|
+| Nguồn | [`android.googleapis.com/attestation/status`](https://developer.android.com/privacy-and-security/security-key-attestation#certificate_status) — JSON tĩnh, kéo về cache, refresh nền |
+| Đối chiếu | theo **serial number**, trên **mọi cert trong chain trừ root** |
+| Dính CRL | **hạ `trust: low`** + thêm code vào `reasons`. Vẫn cấp cert |
+| Google down | dùng cache cũ, **không chặn enroll** |
+
+Không từ chối enroll: một entry CRL là một **batch key**, đằng sau nó hàng trăm nghìn máy thật. Chặn hết là phạt user vì lỗi của OEM. Hạ `low` đã đủ — attacker cầm khoá rò cũng chỉ đẻ ra cert `low`, vô dụng cho Sybil.
+
+Nhưng phải ghi lý do, vì cert lúc đó tự mâu thuẫn: `boot: green`, `locked: true`, `sec: tee` mà `trust: low`. Khách bỏ qua `trust` để tự đọc raw field sẽ tin nhầm. Lý do đi kèm trong [`reasons`](#reasons).
+
+---
+
+## 2. iOS
+
+API: [`DCAppAttestService`](https://developer.apple.com/documentation/devicecheck/dcappattestservice).
+
+### Enroll
 
 ```
    Mobile App                                  BotGuard (CA)                Apple
@@ -93,8 +150,8 @@ Server tự dựng lại `chal_bind = H(nonce ‖ device_id ‖ pubEd)` từ ba 
         │◄── nonce, TTL 300s ────────────────────────│                        │
         │                                            │                        │
    I2   │──┐ sinh keypair Ed25519 bằng software      │                        │
-        │  │ KHÔNG có device_id nào ổn định          │                        │
-        │◄─┘ chal_bind = H(nonce ‖ pubEd)            │                        │
+        │  │ device_id = IDFV, giữ trong Keychain    │                        │
+        │◄─┘ chal_bind = H(nonce ‖ device_id ‖ pubEd)│                        │
         │                                            │                        │
    I3   │──┐ generateKey() → keyId                   │                        │
         │◄─┘ app KHÔNG biết pubkey của chính nó      │                        │
@@ -103,200 +160,132 @@ Server tự dựng lại `chal_bind = H(nonce ‖ device_id ‖ pubEd)` từ ba 
         │◄── attestation CBOR: x5c, receipt, authData ────────────────────────│
         │                                            │                        │
    I5   │── enroll ─────────────────────────────────►│                        │
-        │                                            │ verify x5c (offline)   │
-        │                                            │ OID …100.8.2 == nonce? │
-        │                                            │ SHA256(pub) == keyId?  │
-        │                                            │ rpIdHash == App ID?    │
-        │                                            │ counter == 0?          │
-        │                                            │── receipt ────────────►│
-        │                                            │◄── risk metric ────────│
-        │                                            │ ──► trust ≤ medium     │
-        │                                            │ ──► sub = ??? (Q3)     │
+        │                                            │──┐ verify x5c lên root │
+        │                                            │  │ Apple — offline     │
+        │                                            │  │ OID …8.2 == nonce?  │
+        │                                            │  │ SHA256(pub)==keyId? │
+        │                                            │  │ rpIdHash == App ID? │
+        │                                            │  │ counter == 0?       │
+        │                                            │  │ trust ≤ medium      │
+        │                                            │◄─┘ sub = H(device_id…) │
         │                                            │                        │
         │◄── cert: sub, pubEd, trust ────────────────│ ✅ ký bằng CA key      │
 ```
 
-Bốn chỗ khác Android, và cả bốn đều là điểm yếu:
+Luồng gốc: [Establishing your app's integrity](https://developer.apple.com/documentation/devicecheck/establishing-your-app-s-integrity). Bốn chỗ khác Android:
 
 | | Android | iOS |
 |---|---|---|
 | Attestation có gọi mạng | ❌ local | ✅ `attestKey()` gọi server Apple |
-| Giới hạn số lần attest | không có | **1 lần / lần cài**. Apple đếm, và coi số lớn là tín hiệu gian lận |
-| Tín hiệu root/jailbreak | Play Integrity | **không có gì.** App Attest mù với jailbreak |
-| `device_id` ổn định | SSAID | **không có** → `sub` chưa có lời giải, xem Q3 |
+| Số lần attest | không giới hạn | **1 lần / lần cài.** Apple đếm, coi số lớn là tín hiệu gian lận |
+| Tín hiệu root/jailbreak | `boot` + `locked` do TEE ký | **không có gì** |
+| `device_id` ổn định | SSAID, OS cấp | IDFV + Keychain, app tự giữ |
 
-Một chỗ nữa dễ vấp ở I3: **app iOS không biết public key của chính nó**, `generateKey()` chỉ trả về `keyId`. Public key chỉ xuất hiện ở phía server, bên trong credCert. Nên payload enroll của iOS không phải CSR, và server phải tự ghép pubkey ra từ chain.
+**I5 không gọi Apple.** Verify `x5c` là offline, [root CA của Apple](https://www.apple.com/certificateauthority/private/) pin sẵn giống Android. Thứ tự verify sáu bước theo đúng [quy định của Apple](https://developer.apple.com/documentation/devicecheck/validating-apps-that-connect-to-your-server). Lời gọi ra ngoài duy nhất của cả luồng là `attestKey()` ở I4, và do **app** gọi.
 
-`receipt` là thứ duy nhất Apple cho thêm: CA đổi nó với server Apple lấy **risk metric** — số khoá đã attest của chiếc máy đó. Bất thường cao = tín hiệu device farm. Nhưng user hay gỡ/cài lại app cũng đẩy con số này lên, nên đây là tín hiệu yếu, không dùng làm căn cứ chặn.
+**`device_id` trên iOS** — Apple không cấp device identifier, nên SDK tự dựng:
 
-Thiếu cả verified boot lẫn tín hiệu jailbreak, nên cap của iOS là `trust: medium`.
+```
+đọc Keychain  →  có   → dùng luôn
+              →  không → lấy identifierForVendor, ghi vào Keychain
+```
 
-### Runtime — chung cho cả hai
+| Ràng buộc | |
+|---|---|
+| Keychain item phải là [`…ThisDeviceOnly`](https://developer.apple.com/documentation/security/ksecattraccessibleafterfirstunlockthisdeviceonly) | Không thì item theo backup sang máy mới → **hai máy vật lý cùng một `sub`** |
+| [IDFV](https://developer.apple.com/documentation/uikit/uidevice/identifierforvendor) chỉ là hạt giống | Tự nó đổi khi user xoá hết app của vendor rồi cài lại. Keychain mới là nguồn |
+| Không thấy Keychain → cấp mới, **im lặng** | Keychain sống sót qua gỡ app là hành vi **không có tài liệu bảo đảm** — Apple từng thử đổi ở iOS 10.3 beta rồi rollback |
+
+Vòng đời kết quả ngang SSAID: giữ qua gỡ/cài lại, đổi khi factory reset, đổi khi restore sang máy mới.
+
+**App iOS không biết public key của chính nó** — [`generateKey()`](https://developer.apple.com/documentation/devicecheck/dcappattestservice/generatekey(completionhandler:)) chỉ trả `keyId`. Public key chỉ xuất hiện phía server, trong credCert. Nên payload enroll của iOS không phải CSR; server tự ghép pubkey ra từ chain.
+
+### Renew — không attest lại được
+
+[`attestKey()`](https://developer.apple.com/documentation/devicecheck/dcappattestservice/attestkey(_:clientdatahash:completionhandler:)) chỉ gọi một lần cho mỗi lần cài. Renew dùng [`generateAssertion()`](https://developer.apple.com/documentation/devicecheck/dcappattestservice/generateassertion(_:clientdatahash:completionhandler:)) — **không giới hạn số lần, chạy local, không gọi server Apple**.
+
+```
+   Mobile App                                  BotGuard (CA)
+        │                                            │
+   I1'  │── xin challenge renew ────────────────────►│
+        │◄── nonce ──────────────────────────────────│
+        │                                            │
+   I2'  │──┐ chal_bind = H(nonce ‖ pubEd)            │
+        │  │ generateAssertion(keyId, chal_bind)     │
+        │◄─┘ Secure Enclave ký — KHÔNG ra mạng       │
+        │                                            │
+   I3'  │── renew: assertion, keyId ────────────────►│
+        │                                            │──┐ verify bằng pubkey lưu từ lúc enroll
+        │                                            │  │ chal_bind khớp?
+        │                                            │  │ counter > lần trước?
+        │                                            │◄─┘ trust GIỮ NGUYÊN
+        │◄── cert mới: cùng sub, cùng pubEd ─────────│
+```
+
+Assertion mua được hai thứ, và **không** mua được thứ thứ ba:
+
+| | Có | Ghi chú |
+|---|---|---|
+| Khoá App Attest vẫn còn trên máy này | ✅ | `privEd` bị trích đem lên VPS thì tối đa 24h sau hết cửa |
+| Sign counter tăng đều | ✅ | CA giữ state theo `keyId`. Rẻ — CA vốn đã có DB |
+| Tín hiệu device health mới | ❌ | Apple không ký thông tin máy. `trust` iOS không đổi giữa các lần renew |
+
+**Không mua freshness bằng cách attest lại key mới định kỳ.** `generateKey()` gọi nhiều lần được, nhưng Apple rate-limit `attestKey()` và đếm số key đã attest như tín hiệu gian lận. Đường cụt, đừng nghĩ lại.
+
+Renew hai nền tảng khác hẳn nhau:
+
+| | Android | iOS |
+|---|---|---|
+| Thao tác | sinh khoá TEE mới + attest | `generateAssertion()` |
+| Có gọi Apple/Google | ❌ hoàn toàn local | ❌ hoàn toàn local |
+| Quota | không có | không có |
+| `trust` tính lại | ✅ | ❌ giữ nguyên từ enroll |
+| Bắt được máy root giữa chừng | ✅ trong vòng 24h | ❌ không bao giờ |
+
+### Trust level
+
+**Cap là `medium`, và nằm nguyên đó suốt đời cert.** Không có verified boot, không có tín hiệu jailbreak → không bao giờ đủ điều kiện lên `high` như [bảng Android](#trust-level).
+
+Cũng không bao giờ tụt xuống `low` sau enroll: renew không đo lại được gì. `trust` của một máy iOS cố định từ lúc enroll tới lúc mất khoá.
+
+---
+
+## 3. Re-enroll — mất khoá
+
+Khác renew: đây là ca **mất khoá attestation**, không phải cert hết hạn. Chạy lại toàn bộ luồng enroll, im lặng, không hiện lỗi cho user.
+
+| Ca | Nền tảng | Xử lý |
+|---|---|---|
+| Gỡ app rồi cài lại | Android | [keystore](https://source.android.com/docs/security/features/keystore) `clear_uid()` xoá khoá. Enroll lại, **`sub` không đổi** vì SSAID còn |
+| `DCError.invalidKey` sau khi app lên version mới | iOS | `generateKey()` + `attestKey()` lại. **`sub` không đổi** vì `device_id` còn trong Keychain |
+| Restore sang máy mới từ backup | iOS | `keyId` theo backup nhưng private key không migrate → `invalidKey`. `device_id` cũng mất → `sub` mới |
+| Factory reset | cả hai | `sub` mới. Cố ý — đây là đường rửa sạch duy nhất |
+
+Hai ràng buộc bắt buộc cho SDK iOS:
+
+- **`keyId` lưu ở nơi không được backup** (`NSURLIsExcludedFromBackupKey`, hoặc keychain `kSecAttrAccessibleWhenUnlockedThisDeviceOnly`). Không thì mỗi lần user đổi máy là một lớp user hỏng.
+- **Bắt lỗi lúc ký, không chỉ lúc đọc khoá.** Keychain item tồn tại không có nghĩa là khoá dùng được.
+- Đặt `kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly` để renew background chạy được khi máy đang khoá.
+
+---
+
+## 4. Send request
 
 **BotGuard không có mặt ở đây. Phần cứng cũng không.**
 
 ```
    Mobile App                                  API Gateway của khách
-        │                                                │
-        │─ request + cert + chữ ký Ed25519 ─────────────►│
-        │                                                │ 1. verify cert bằng
-        │                                                │    pubkey BotGuard
-        │                                                │ 2. cert còn hạn?
-        │                                                │ 3. verify chữ ký bằng
-        │                                                │    pubEd trong cert
-        │                                                │ 4. `sub` này lấy suất chưa?
-        │◄─────────────── response ──────────────────────│ ✅ cho qua
+        │                                            │
+        │── request + cert + chữ ký Ed25519 ────────►│
+        │                                            │ 1. verify cert bằng
+        │                                            │    pubkey BotGuard
+        │                                            │ 2. exp chưa qua?
+        │                                            │ 3. ts trong ±60s?
+        │                                            │ 4. verify sig bằng
+        │                                            │    cnf.jwk trong cert
+        │                                            │ 5. policy theo sub
+        │◄────────────── response ───────────────────│ ✅ cho qua
 ```
-
-Bước 1–3 là hai phép verify Ed25519 và một phép so sánh thời gian. Không gọi mạng, không DB, không state. Bước 4 là logic nghiệp vụ của khách, mình không đụng vào.
-
-### `trust` — tín hiệu máy, và chỉ Android có đủ
-
-Ở A5 / I5, CA đọc được trạng thái máy từ **dữ liệu do Apple/Google/Huawei ký**, không phải do app tự khai. Ba mức rời rạc, không phải điểm số 0–100 — để còn giải thích được vì sao một máy bị tụt hạng:
-
-| `trust` | Điều kiện |
-|---|---|
-| `high` | `sec ∈ {tee, strongbox}` + `boot: green` + `locked: true` + Play Integrity `MEETS_DEVICE_INTEGRITY` trở lên |
-| `medium` | Hardware attestation OK nhưng thiếu **một** tín hiệu. Đây là cap của iOS và Huawei — hai nền tảng này không có verified boot |
-| `low` | `boot ≠ green`, hoặc Play Integrity rớt, hoặc `sec: software` |
-
-Nó gánh hai việc, cả hai đều thiết yếu cho bài toán Sybil:
-
-- **Quyết định `sub` có tin được không.** `device_id` là thứ app tự đọc rồi tự khai — bản thân nó vô giá trị. Chỉ khi boot xanh **và** Play Integrity đạt thì mới suy ra được không ai inject vào tiến trình → code app chạy nguyên vẹn → giá trị nó khai là thật. `trust: low` thì `sub` phải cấp random và khách từ chối cho lấy suất (Q4).
-- **Bắt được máy bị root *sau* khi enroll.** Mỗi lần renew là một lần attest lại. Máy root giữa chừng thì lần renew kế tiếp tụt xuống `low`. Cửa sổ lọt = TTL cert. Đây là lý do renew phải attest lại chứ không chỉ kéo dài hạn dùng — và là lý do TTL 24h chứ không phải một tháng.
-
-Chi tiết từng trường trong attestation và cách verify: [docs/01 §2](docs/01-platform-feasibility.md).
-
-### `sub` phải ổn định qua các lần cấp
-
-Enroll **tái diễn**: cert hết hạn thì xin lại, và cứ thế suốt đời máy. Nếu mỗi lần cấp ra một `sub` khác thì bài toán đếm đầu người sụp ngay — một máy tự đẻ ra vô số identity chỉ bằng cách chờ cert hết hạn.
-
-Tính chất này có sẵn do `sub` là **hàm thuần**, không phải giá trị sinh ngẫu nhiên rồi lưu: cùng `device_id` thì ra cùng `sub`, mãi mãi, không cần DB tra cứu, không phụ thuộc khoá Ed25519. Gỡ app cài lại vẫn giữ nguyên vì SSAID sống sót.
-
-Bốn thứ **làm đổi `sub`** — hai cái đầu đã biết, hai cái sau là bẫy vận hành:
-
-| | Hậu quả | Xử lý |
-|---|---|---|
-| Factory reset | máy đó có `sub` mới | Cố ý. Đường rửa sạch duy nhất, ~10 phút |
-| Dual-app / user phụ | thêm `sub` mới | ⚠️ Q3, chưa có lời giải |
-| **Đổi app signing key** | **`sub` của MỌI máy đổi hết** | SSAID scope theo signing key. Coi như reset toàn bộ user base — đừng xoay khoá ký app |
-| **Đổi `k_sub`** | **`sub` của MỌI máy đổi hết** | `k_sub` là khoá **vĩnh viễn**, không rotate được. Khác hẳn khoá ký CA vốn rotate thoải mái qua JWKS |
-
-Kèm một ràng buộc dễ sót: `trust: low` thì cấp `sub` **random**, tức mỗi lần enroll ra một identity mới. Điều đó chỉ an toàn **khi và chỉ khi khách từ chối `low`** (Q4). Nếu khách quyết định nhận `low`, attacker chỉ cần ép Play Integrity rớt là đẻ identity vô hạn — hai quyết định này dính chặt nhau, không được tách ra xử lý riêng.
-
-iOS chưa có lời giải cho `sub` ổn định (không có thứ tương đương SSAID) — tính sau, xem [docs/01 §4](docs/01-platform-feasibility.md).
-
-## Hai vai, hai khoá
-
-Hai khoá, hai vai hoàn toàn khác nhau. Đây là chỗ dễ hiểu nhầm nhất của thiết kế:
-
-| | Khoá attestation | Khoá Ed25519 |
-|---|---|---|
-| Ai sinh | TEE / Secure Enclave | **App, bằng software** |
-| Sống ở đâu | Trong chip, không lấy ra được | File của app |
-| Dùng làm gì | Chỉ để **lấy được attestation** lúc enroll | Ký mọi request lúc runtime |
-| Dùng bao nhiêu lần | Một lần, xong vứt | Mãi mãi, không cần đổi |
-| Nằm trong cert? | ❌ | ✅ `cnf.jwk` |
-
-Phần cứng **không ký request**. Nó chỉ làm đúng một việc: đặt chữ ký của Apple/Google/Huawei lên câu *"máy thật này, app thật này, vào lúc này, đã công bố `pubEd`"*. Cấp cert xong thì khoá attestation bỏ đi được.
-
-Lý do phần cứng không nằm trên hot path:
-
-- Ký bằng TEE tốn vài ms, bằng StrongBox tốn **hàng trăm ms** — secure element rời, bus chậm. Mà trust model của mình không cho StrongBox thêm điểm nào.
-- Lời gọi xuống TEE bị serialize, request song song xếp hàng.
-- Ed25519 chữ ký cố định 64 byte, không DER, không padding — bỏ được lớp bug r‖s ngắn vốn là lỗi hay gặp nhất.
-- **Ba nền tảng ký giống hệt nhau.** Khách chỉ verify một kiểu, và iOS không cần đường vòng nào cho chuyện App Attest không ký được dữ liệu tuỳ ý.
-
-## Vì sao trích được key vẫn không sao
-
-Đây là câu hỏi đúng để hỏi, và câu trả lời phụ thuộc hoàn toàn vào [§Mục tiêu ứng dụng](#mục-tiêu-ứng-dụng).
-
-Giả sử attacker root máy, moi được `privEd` và cert, đem lên server ký hàng loạt. Nó thu được gì?
-
-> **Throughput. Không phải identity.**
-
-Mọi request nó ký ra vẫn mang đúng một `sub` — vì `sub` dẫn xuất từ `device_id` của chiếc máy đó, không dẫn xuất từ khoá. Với bài toán "một máy một suất", nhân bản khoá **không** nhân được suất. Nó tốn công root một chiếc điện thoại để nhận đúng phần mà nó vốn đã được nhận.
-
-Điều này sẽ **không** đúng nếu mục tiêu là chống scraping hay chống lạm dụng API — ở đó throughput chính là thứ đáng tiền, và lúc ấy phải quay lại khoá phần cứng. Nếu mục tiêu đổi, thiết kế này phải đổi theo.
-
-## Sybil — đường thật sự phải chặn
-
-Vì throughput vô hại, toàn bộ sự chú ý dồn vào một câu: **một người tạo thêm một identity tốn bao nhiêu?**
-
-| Đường | Chi phí mỗi identity | Xử lý |
-|---|---|---|
-| Copy `privEd` sang máy khác | — | **Không ra identity mới.** Vẫn cùng `sub` |
-| `curl` gọi thẳng | — | Không có cert |
-| Repackage / re-sign APK | — | Sai digest app signing cert |
-| Emulator | — | Không ra nổi attestation hợp lệ |
-| Máy root khai `device_id` bịa | — | `boot ≠ green` hoặc Play Integrity rớt → `trust: low` → **từ chối** |
-| **Dual-app / multi-user / work profile** | **~30 giây, miễn phí** | ⚠️ **Chưa có lời giải.** Xem dưới |
-| Factory reset quay vòng | ~10 phút | Rate-limit enroll theo `device_id` ở CA |
-| Mua thêm máy thật | giá một chiếc máy | Chấp nhận. Đây là sàn chi phí mong muốn |
-
-**Lỗ hổng nghiêm trọng nhất hiện nay là dual-app.** `ANDROID_ID` scope theo *(app signing key, **user**, máy)*. Samsung Dual Messenger, Xiaomi Dual Apps, work profile — tất cả chạy **đúng package gốc, đúng signing cert**, chỉ khác Android user. Attestation pass sạch, `trust: high`, mà `device_id` lại khác → thành một `sub` mới trong 30 giây, không cần root.
-
-Đây là câu hỏi mở quan trọng nhất của v1, không phải chuyện khoá phần cứng. Xem Q3.
-
-## Ba nền tảng không giống nhau
-
-Sơ đồ trên là mẫu số chung. Vì runtime đã đồng nhất, chỗ khác nhau chỉ còn nằm ở **chất lượng tín hiệu lúc enroll**:
-
-| | iOS | Android (GMS) | Huawei (EMUI, app APK) |
-|---|---|---|---|
-| Biết bootloader khoá / verified boot | ❌ | ✅ trong chính cert | ❌ |
-| Tín hiệu root/jailbreak do server ký | ❌ | ✅ Play Integrity | ⚠️ HMS Safety Detect, yếu hơn |
-| Attest lại lúc renew cert | ❌ giới hạn 1 lần/lần cài | ✅ | ✅ |
-| Trust anchor | Apple root | Google root (2 cái) | ⚠️ nhiều khả năng Huawei PKI |
-| Cap trust level | medium | high | medium |
-
-Hai hệ quả:
-
-- **iOS không có đường phát hiện jailbreak.** Mà `device_id` chỉ tin được khi máy sạch — xem [§`trust`](#trust--tín-hiệu-máy-và-chỉ-android-có-đủ). Nghĩa là nhóm iOS luôn yếu hơn về chống Sybil, và cap ở `medium`.
-- **Trust anchor phải chọn theo hãng máy, không phải một root cố định.** Máy Huawei hậu 2019 không được Google GMS-certify nên attestation của nó gần như chắc chắn neo vào PKI của Huawei. Mọi thư viện verify Android sẵn có đều hard-code Google root và sẽ từ chối thẳng máy Huawei.
-
-Chi tiết từng API, OID, root CA và những chỗ chưa xác minh được: [docs/01-platform-feasibility.md](docs/01-platform-feasibility.md).
-
-## Nó KHÔNG giải quyết gì
-
-Quan trọng ngang phần trên:
-
-- **Không phải chống root.** Chỉ Android nói được máy có root hay không. iOS **mù với jailbreak** — một chiếc máy jailbreak vẫn attest thành công bình thường. Huawei có API kiểm tra nhưng chạy ở local, attacker patch được.
-- **Không chặn được throughput.** Khoá ký nằm trong software, trích ra được. Đã bàn ở trên — cố ý đánh đổi, không phải sơ suất.
-- **Không chặn được device farm máy thật.** Một máy vẫn ra một suất. Đây là sàn chi phí, và là kết quả mong muốn chứ không phải thất bại.
-- **Không thay thế lớp định danh người dùng.** Attestation trả lời *"request từ app thật trên máy thật"*, không trả lời *"người thật, duy nhất"*. Backend khách vẫn cần eKYC/SĐT.
-- **Không có device identifier bền.** Factory reset là đường rửa sạch, không nền tảng nào bịt được cho bên thứ ba.
-
-Thêm một non-goal: **không đưa bất kỳ logic quyết định nào vào app.** App chỉ vận chuyển. Mọi phán quyết nằm ở server.
-
-## Cert trông như thế nào
-
-Không dùng X.509 — cồng kềnh, và bắt khách kéo thư viện ASN.1 vào chỉ để đọc vài trường. Dùng **JWS compact, EdDSA**: ba đoạn base64url nối bằng dấu chấm, thư viện JWT nào cũng đọc được.
-
-```json
-{
-  "iss": "https://botguard.example.com",
-  "sub": "dev_01J8XK3M2P",
-  "aud": "com.khach.app",
-  "iat": 1786435200,
-  "exp": 1786521600,
-
-  "cnf": { "jwk": { "kty":"OKP","crv":"Ed25519","x":"..." } },
-
-  "plat":  "android",
-  "trust": "high",
-  "sec":   "tee",
-  "boot":  "green",
-  "locked": true,
-  "patch": "2026-07-05"
-}
-```
-
-`cnf.jwk` là **public key phần mềm của app** — chỗ này làm cert khác một bearer token: cầm cert mà không có `privEd` thì không ký được. Mọi trường còn lại lấy từ dữ liệu do nhà sản xuất ký, không có gì app tự khai — **trừ `sub`**, vốn dẫn xuất từ `device_id` app khai, nên chỉ có giá trị khi `trust ≠ low`.
-
-Lưu ý về `plat: ios`: **Apple không ký bất kỳ thông tin nào về thiết bị.** Cert iOS chỉ có `trust`, `sec: secure_enclave` và app ID — nghèo hơn Android, đó là cap của nền tảng.
-
-## Khách verify thế nào
 
 App gửi kèm mỗi request:
 
@@ -312,104 +301,90 @@ Chữ ký lên canonical string, cố định và tối giản:
 <method> ‖ "\n" ‖ <path + query> ‖ "\n" ‖ <ts> ‖ "\n" ‖ SHA256(body)
 ```
 
-Phía khách, đủ trong khoảng 20 dòng:
+Bước 1–4 là hai phép verify Ed25519 và một phép so thời gian: không gọi mạng, không DB, không state. Bước 5 là logic nghiệp vụ của khách — state duy nhất trong toàn hệ là bảng "`sub` nào lấy suất rồi" của chính họ.
 
-1. Verify `X-BotGuard-Cert` bằng public key của BotGuard → lấy `cnf.jwk` và `sub`.
-2. `exp` chưa qua.
-3. `ts` nằm trong verify window ±60 giây so với đồng hồ server.
-4. Verify `X-BotGuard-Sig` trên canonical string bằng `cnf.jwk`.
-5. Áp policy của mình theo `sub` và `trust` — vd một `sub` một suất.
+**Lưu ý AWS:** Lambda authorizer kiểu REQUEST **không nhận được body**. Verify ngay trong handler, chỗ đó có sẵn body.
 
-Xong. Không state ở bước 1–4; state duy nhất là bảng "sub nào lấy suất rồi" của chính khách.
+Mình host `/.well-known/jwks.json` để khách rotate khoá CA mà không phải deploy lại.
 
-**Một lưu ý về AWS:** Lambda authorizer kiểu REQUEST **không nhận được body** — đó là thiết kế của AWS. Đơn giản nhất là verify ngay trong handler, chỗ đó có sẵn body.
+---
 
-Mình cũng host `/.well-known/jwks.json` để khách rotate khoá CA mà không phải deploy lại.
+## Cert
 
-## Phạm vi v1
+JWS compact, [EdDSA](https://datatracker.ietf.org/doc/html/rfc8037). Không dùng X.509 — khách khỏi kéo thư viện ASN.1 vào chỉ để đọc vài trường.
 
-**Trong:**
+```json
+{
+  "iss": "https://botguard.example.com",
+  "sub": "dev_7QJ8M2XKPB4NRZ3TFH0V5W6YEC",
+  "aud": "com.khach.app",
+  "iat": 1786435200,
+  "exp": 1786521600,
 
-App phân phối dạng **APK**. Điều này quyết định luôn nhánh Huawei: máy HarmonyOS 5 (NEXT) không cài được APK, nên toàn bộ user Huawei nằm ở **EMUI / HarmonyOS ≤ 4** — nhánh có nhân AOSP.
+  "cnf": { "jwk": { "kty":"OKP","crv":"Ed25519","x":"..." } },
 
-- Backend Go: CA — cấp cert, renew, revoke. Không có gateway, không đứng trong đường traffic.
-- Verify iOS App Attest, Android Key Attestation + Play Integrity, Huawei EMUI + HMS Safety Detect.
-- Trust anchor chọn theo hãng máy: hai root CA của Google (RSA cũ + ECDSA P-384 mới — mốc chuyển đã qua từ 2026-04) và root của Huawei.
-- Check CRL của Google (`android.googleapis.com/attestation/status`).
-- Rate-limit enroll theo `device_id`.
-- Endpoint JWKS để khách lấy public key và rotate khoá.
-- SDK iOS (Swift), Android (Kotlin), Flutter: sinh + giữ khoá Ed25519, enroll, renew, ký request.
-- Thư viện verify mẫu cho khách: Go, Node, Python. Mỗi cái ~20 dòng, có test vector.
+  "plat":  "android",
+  "trust": "high",
+  "reasons": ["ok"],
+  "sec":   "tee",
+  "boot":  "green",
+  "locked": true,
+  "patch": "2026-07-05"
+}
+```
 
-**Ngoài:**
+`cnf.jwk` là `pubEd` — chỗ này làm cert khác một bearer token: cầm cert mà không có `privEd` thì không ký được.
 
-| Hạng mục | Lý do |
+Mọi trường còn lại lấy từ dữ liệu do nhà sản xuất ký, **trừ `sub`** — vốn dẫn xuất từ `device_id` do app khai.
+
+`plat: ios` nghèo hơn hẳn: Apple không ký bất kỳ thông tin nào về thiết bị, nên cert iOS chỉ có `trust`, `reasons`, `sec: secure_enclave`, app ID.
+
+### `sub`
+
+Hash của `device_id` + `app_id`. Khách dùng nó để định danh **máy nào, ở app nào**.
+
+`device_id` là [SSAID](https://developer.android.com/reference/android/provider/Settings.Secure#ANDROID_ID) trên Android, IDFV giữ trong Keychain trên iOS.
+
+Ba thứ **làm đổi `sub`**, cái cuối là bẫy vận hành:
+
+| | Hậu quả | Xử lý |
+|---|---|---|
+| Factory reset | máy đó có `sub` mới | Cố ý. Đường rửa sạch duy nhất |
+| Dual-app / user phụ | thêm `sub` mới | ⚠️ **Chưa có lời giải.** SSAID scope thêm chiều Android user. iOS không dính vì không có multi-user |
+| **Đổi khoá ký APK** | **`sub` của MỌI máy đổi hết** | SSAID scope theo *app-signing key*, không theo package. Coi như reset toàn bộ user base |
+
+### `reasons`
+
+`trust` nói **mức**, `reasons` nói **vì sao**. Luôn có mặt, luôn là mảng — một máy hỏng nhiều đường cùng lúc được.
+
+```json
+{ "trust": "high",   "reasons": ["ok"] }
+{ "trust": "low",    "reasons": ["bootloader_unlocked", "key_revoked"] }
+```
+
+Danh sách code đầy đủ chốt lúc code, không chốt ở đây. Ba luật cho khách parse:
+
+| | |
 |---|---|
-| **Khoá ký request trong phần cứng** | Đắt trên hot path, và không mua thêm gì cho bài toán Sybil |
-| **Reverse proxy / gateway** | Khách tự verify. Mình không nhận traffic, không thành SPOF |
-| **Rate-limit, policy engine** | Khách đã có sẵn ở API Gateway của họ. Cert cho họ `sub` và `trust` để tự áp |
-| **Chống replay bằng nonce one-time** | Verify window ±60s là đủ. Replay cùng `sub` không tạo thêm suất |
-| **Reputation theo thiết bị** | Không nền tảng nào cấp device identifier ổn định cho bên thứ ba |
-| HarmonyOS NEXT (`anonAttestKeyItem`) | Không cài được APK. Muốn phủ nhóm này phải viết app ArkTS native — là một product riêng |
-| Multi-tenant SaaS | Chốt sau; data model có sẵn cột `tenant_id` |
-| Web / desktop | Cơ chế khác (WebAuthn, Private Access Tokens) |
-| Dashboard UI | v1 dùng SQL + Grafana |
-| ML risk scoring | v1 rule-based, giải thích được |
+| Code là **enum ổn định** | snake_case, chỉ thêm mới, không bao giờ đổi nghĩa code cũ |
+| Gặp code lạ → **coi là bất lợi** | Đừng bỏ qua. Code mới luôn là tín hiệu xấu vừa phát hiện ra |
+| `trust` là tóm tắt của `reasons` | Khách muốn tự quyết thì đọc `reasons`, bỏ qua `trust` cũng được |
 
-## Việc phải làm trước khi code
-
-Một blocker, không phải câu hỏi thiết kế: **cắm máy Huawei hậu 2019 (Mate 30 trở đi) và dump chain attestation ra xem.** Cần biết nó neo vào root nào và extension nằm ở OID nào — OID của AOSP hay OID riêng của Huawei. Nếu là cái sau thì phải viết parser riêng chứ không chỉ đổi trust anchor. Chi tiết: [docs/01 §3.1 và §6](docs/01-platform-feasibility.md).
-
-Kèm theo, đo luôn trên máy Huawei tiền lệnh cấm (P30, Mate 20) — nhóm này từng được Google GMS-certify nên có thể vẫn chain lên Google root và chạy được Play Integrity.
-
-## Quyết định cần chốt
-
-| # | Câu hỏi | Đề xuất |
-|---|---|---|
-| Q1 | TTL của cert? | **24 giờ**, tự renew background khi còn 6h. Ngắn = revocation gần như tức thời, khỏi làm CRL/OCSP. |
-| Q2 | Khoá ký request nằm ở đâu? | **Software, Ed25519, app tự giữ.** Xem [§Hai vai, hai khoá](#hai-vai-hai-khoá). Chỉ xem lại nếu mục tiêu đổi từ chống Sybil sang chống throughput. |
-| Q3 | **Dual-app / multi-user tạo `sub` mới** | **Chưa có lời giải.** Ba hướng: (a) chấp nhận trần "N suất/máy vật lý"; (b) tìm tín hiệu phân biệt profile phụ; (c) ghép thêm định danh ngoài (SĐT) cho tầng chống Sybil. Phải chốt trước khi code. |
-| Q4 | Máy `trust: low` thì sao? | Vẫn cấp cert nhưng **khách từ chối cho lấy suất**. `device_id` chỉ tin được khi máy sạch. |
-| Q5 | Enroll fail thì sao? | **server Apple/Google down** → fail-closed cho enroll mới, cert còn hạn vẫn chạy. **RKP hết pool key** → lỗi transient, retry ~24h. **RKP từ chối máy** → lỗi permanent, cần đường thoát. |
-| Q6 | Hạ tầng | Go + Postgres (device, cert, audit). CA private key trong KMS/HSM, **không** để file trên đĩa. |
-
-## Định nghĩa thành công
-
-Chỉ số duy nhất đáng đo: **chi phí tạo thêm một identity.**
-
-| Đường | Trước | Sau |
-|---|---|---|
-| Script chạy trên VPS | ~0 | **Bất khả** |
-| Emulator farm | ~0 | **Bất khả** |
-| Repackage APK | ~0 | **Bất khả** |
-| Trích khoá, ký ngoài máy | ~0 | **Vô ích** — vẫn một `sub` |
-| Dual-app / multi-user | ~0 | ⚠️ ~30 giây — **lỗ hổng còn lại, xem Q3** |
-| Factory reset | ~0 | ~10 phút + rate-limit |
-| Máy thật | giá máy | giá máy |
-
-Đây là bài toán kinh tế. Mục tiêu là kéo sàn chi phí từ *"một dòng bash"* lên *"một thao tác tay trên một chiếc máy thật"*.
-
-Chỉ số nghiệm thu: false positive ≤ **0.5%** · chi phí verify phía khách ≤ **1ms/request** · enroll p95 ≤ **1.5s**.
 
 ## Thuật ngữ
 
-Quy ước cho toàn bộ doc trong repo: thuật ngữ kỹ thuật **giữ nguyên tiếng Anh** — enroll, renew, revoke, attestation, transient/permanent, freshness, canonical string, background, identity/identifier… Chỉ tiếng Việt phần diễn giải.
+Thuật ngữ kỹ thuật **giữ nguyên tiếng Anh**, chỉ tiếng Việt phần diễn giải.
 
 | Từ | Nghĩa |
 |---|---|
-| **Enrollment** | Đăng ký thiết bị, cấp cert. Một lần cho mỗi lần cài app. |
-| **Attestation** | Bằng chứng do Apple/Google/Huawei ký, chứng minh máy thật + app chính chủ đã công bố `pubEd`. Chỉ dùng lúc enroll/renew. |
-| **Freshness** | Bằng chứng attestation *vừa mới sinh ra*, không phải hàng cũ đem replay — do challenge của mình được bind vào. |
-| **`pubEd` / `privEd`** | Keypair Ed25519 do app sinh bằng software và tự giữ. Ký mọi request lúc runtime. |
-| **Device Certificate** | JWS do CA của ta ký, chứa `sub`, `pubEd`, trust level, hạn dùng. Gọi là "cert" theo vai trò, không phải theo định dạng X.509. |
-| **`sub`** | Identity của máy. `HMAC(k_sub, device_id ‖ app_id)`. Một máy một `sub`, không phụ thuộc số bản sao khoá. |
-| **Sybil** | Một người tạo nhiều identity. Đây là mối đe doạ chính của product này. |
-| **Trust level** | `high` / `medium` / `low`, suy ra từ security level + verdict Play Integrity. Cap của iOS và Huawei là `medium`. |
-
-## Doc
-
-| Doc | Nội dung |
-|---|---|
-| [docs/01-platform-feasibility.md](docs/01-platform-feasibility.md) | Điều tra khả thi iOS/Android/Huawei — API, OID, root CA, ràng buộc |
-
-Viết tiếp sau khi chốt Q3: protocol/API, spec verify từng nền tảng, thiết kế Go, SDK, threat model.
+| **Enroll** | Đăng ký thiết bị, cấp cert lần đầu. Một lần cho mỗi lần cài app |
+| **Renew** | Xin cert mới khi cert cũ sắp hết hạn. Giữ nguyên `privEd` và `sub` |
+| **Re-enroll** | Chạy lại enroll vì mất khoá attestation, không phải vì cert hết hạn |
+| **Attestation** | Bằng chứng do Apple/Google ký, chứng minh máy thật + app chính chủ đã công bố `pubEd` |
+| **Assertion** | iOS. Chữ ký Secure Enclave chứng minh khoá App Attest vẫn còn. Gọi bao nhiêu lần cũng được |
+| **Freshness** | Attestation *vừa mới sinh*, không phải hàng cũ replay — do challenge của mình bind vào |
+| **`pubEd` / `privEd`** | Keypair Ed25519 app sinh bằng software và tự giữ. Ký mọi request |
+| **Device Certificate** | JWS do CA của ta ký, chứa `sub`, `pubEd`, trust level, hạn dùng. "Cert" theo vai trò, không phải theo X.509 |
+| **`sub`** | Identity của máy. Hash của `device_id` + `app_id`. Một máy một `sub`, không phụ thuộc số bản sao khoá |
+| **Trust level** | `high` / `medium` / `low`, suy ra từ security level + verified boot trong chain. Cap của iOS là `medium` |
+| **Sybil** | Một người tạo nhiều identity. Mối đe doạ chính của product này |
