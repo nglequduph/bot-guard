@@ -95,7 +95,7 @@ The CA verifies entirely offline:
         │◄── new cert: same sub, same pubEd ─────────│
 ```
 
-### Trust level
+### Trust level — Android only
 
 At A4 and A4' the CA reads device state from **data signed by the TEE**, not from anything the app claims. Three discrete levels rather than a 0–100 score — so a demotion can always be explained.
 
@@ -166,10 +166,9 @@ API: [`DCAppAttestService`](https://developer.apple.com/documentation/devicechec
         │                                            │  │ SHA256(pub)==keyId? │
         │                                            │  │ rpIdHash == App ID? │
         │                                            │  │ counter == 0?       │
-        │                                            │  │ trust ≤ medium      │
         │                                            │◄─┘ sub = H(device_id…) │
         │                                            │                        │
-        │◄── cert: sub, pubEd, trust ────────────────│ ✅ signed with CA key  │
+        │◄── cert: sub, pubEd ───────────────────────│ ✅ signed with CA key  │
 ```
 
 Source flow: [Establishing your app's integrity](https://developer.apple.com/documentation/devicecheck/establishing-your-app-s-integrity). Four differences from Android:
@@ -181,6 +180,8 @@ Source flow: [Establishing your app's integrity](https://developer.apple.com/doc
 | Root/jailbreak signal | `boot` + `locked` signed by the TEE | **nothing at all** |
 | Stable `device_id` | SSAID, provided by the OS | IDFV + Keychain, held by the app |
 
+**iOS certs carry no `trust` and no `reasons`.** With no verified boot and no jailbreak signal there is nothing to grade, and a constant field carries no information. [Trust level](#trust-level--android-only) is an Android-only concept; on iOS the customer branches on `plat` instead.
+
 I5 sends five things:
 
 | Field | What | Signed by |
@@ -190,6 +191,9 @@ I5 sends five things:
 | `pubEd` | Ed25519 public key | — |
 | `keyId` | the string `generateKey()` returned | — |
 | `attestation` | CBOR object from `attestKey()`: `x5c`, `receipt`, `authData` | **Apple** |
+| `pop` | `Ed25519_sign(privEd, "botguard-pop-v1" ‖ nonce)` | app |
+
+`pop` is here for the same reason as on Android: Apple's signature proves the device *announced* this `pubEd`, not that the app actually holds the matching `privEd`. Without it a mismatched keypair still gets a cert, and every later request fails silently on the customer side.
 
 The server never receives `chal_bind` — it rebuilds it from the first three fields and compares against the credCert extension:
 
@@ -238,17 +242,25 @@ The resulting lifecycle matches SSAID: survives uninstall/reinstall, changes on 
    I1'  │── request renew challenge ────────────────►│
         │◄── nonce ──────────────────────────────────│
         │                                            │
-   I2'  │──┐ chal_bind = H(nonce ‖ pubEd)            │
+   I2'  │──┐ chal_bind = H(nonce ‖ device_id ‖ pubEd)│
         │  │ generateAssertion(keyId, chal_bind)     │
         │◄─┘ Secure Enclave signs — NO network       │
         │                                            │
    I3'  │── renew: assertion, keyId ────────────────►│
         │                                            │──┐ verify with pubkey stored at enroll
         │                                            │  │ chal_bind matches?
-        │                                            │  │ counter > previous?
-        │                                            │◄─┘ trust UNCHANGED
+        │                                            │◄─┘ counter > previous?
         │◄── new cert: same sub, same pubEd ─────────│
 ```
+
+An assertion is a signature and nothing more. `clientDataHash` is 32 bytes of our choosing — that is where `chal_bind` goes:
+
+```
+authenticatorData = rpIdHash(32) ‖ flags(1) ‖ counter(4, big-endian)
+signature         = ECDSA-P256-SHA256 over SHA256(authenticatorData ‖ clientDataHash)
+```
+
+It is signed by the very key `generateKey()` minted and `attestKey()` attested, so the CA verifies it with the public key it pulled from credCert at enroll — Apple is never consulted again.
 
 An assertion buys two things, and notably not a third:
 
@@ -256,7 +268,7 @@ An assertion buys two things, and notably not a third:
 |---|---|---|
 | The App Attest key is still on this device | ✅ | A stolen `privEd` on a VPS is dead within 24h |
 | The sign counter keeps climbing | ✅ | The CA keeps state per `keyId`. Cheap — it already has a DB |
-| Fresh device-health signal | ❌ | Apple signs nothing about the device. iOS `trust` never moves between renewals |
+| Fresh device-health signal | ❌ | Apple signs nothing about the device. There is nothing to grade, hence no `trust` on iOS |
 
 **Freshness cannot be bought by periodically attesting a new key.** `generateKey()` can be called repeatedly, but Apple rate-limits `attestKey()` and counts attested keys as a fraud signal. Dead end, do not revisit.
 
@@ -267,14 +279,8 @@ Renewal differs sharply between the platforms:
 | Operation | new TEE key + attest | `generateAssertion()` |
 | Calls Apple/Google | ❌ fully local | ❌ fully local |
 | Quota | none | none |
-| `trust` recomputed | ✅ | ❌ frozen at enroll |
+| `trust` recomputed | ✅ | — no `trust` field |
 | Catches mid-life rooting | ✅ within 24h | ❌ never |
-
-### Trust level
-
-**The cap is `medium`, and it stays there for the life of the cert.** No verified boot, no jailbreak signal → never eligible for `high` the way [the Android table](#trust-level) allows.
-
-It also never drops to `low` after enroll, because renewal measures nothing. An iOS device's `trust` is fixed from enroll until the key is lost.
 
 ---
 
@@ -365,7 +371,24 @@ JWS compact, [EdDSA](https://datatracker.ietf.org/doc/html/rfc8037). Not X.509 �
 
 Every other field comes from manufacturer-signed data, **except `sub`**, which derives from the app-declared `device_id`.
 
-`plat: ios` is markedly poorer: Apple signs no device information at all, so an iOS cert carries only `trust`, `reasons`, `sec: secure_enclave`, and the app ID.
+`plat: ios` is markedly poorer. Apple signs no device information at all, so the iOS cert drops `trust`, `reasons`, `boot`, `locked`, and `patch` entirely:
+
+```json
+{
+  "iss": "https://botguard.example.com",
+  "sub": "dev_7QJ8M2XKPB4NRZ3TFH0V5W6YEC",
+  "aud": "com.customer.app",
+  "iat": 1786435200,
+  "exp": 1786521600,
+
+  "cnf": { "jwk": { "kty":"OKP","crv":"Ed25519","x":"..." } },
+
+  "plat": "ios",
+  "sec":  "secure_enclave"
+}
+```
+
+**Customers must branch on `plat`.** A policy written as `trust !== "low"` passes every iOS cert by accident, because the field is absent rather than low.
 
 ### `sub`
 
@@ -411,5 +434,5 @@ The full code list is settled in the implementation, not here. Three rules for c
 | **`pubEd` / `privEd`** | The Ed25519 keypair the app generates in software and holds. Signs every request |
 | **Device Certificate** | A JWS signed by our CA carrying `sub`, `pubEd`, trust level, and expiry. "Cert" by role, not by X.509 format |
 | **`sub`** | The device identity. A hash of `device_id` + `app_id`. One device, one `sub`, regardless of how many key copies exist |
-| **Trust level** | `high` / `medium` / `low`, derived from security level plus verified boot in the chain. iOS caps at `medium` |
+| **Trust level** | `high` / `medium` / `low`, derived from security level plus verified boot in the chain. **Android only** — the field is absent on iOS |
 | **Sybil** | One person creating many identities. The primary threat this product exists to stop |
