@@ -1,89 +1,95 @@
 # CLAUDE.md
 
-Quy tắc viết doc cho repo này. Áp cho mọi file `.md`.
+Documentation rules for this repo. They apply to every `.md` file.
 
-Repo này là doc-only: không có code, mọi thứ là thiết kế để bàn.
+This repo is docs-only: no code, everything here is design on paper.
 
-## Năm nguyên tắc
+## Five principles
 
-1. **Một file < 500 dòng.** Quá thì tách, không cắt nội dung.
-2. **Vẽ được thì vẽ.** Diagram và bảng thay cho đoạn văn.
-3. **Giải thích cực ngắn.** Một câu nói được thì đừng viết ba. Không mở bài, không tổng kết.
-4. **Một thiết kế duy nhất.** Doc mô tả trạng thái hiện tại, không kể lịch sử.
-5. **Thuật ngữ giữ tiếng Anh**, diễn giải bằng tiếng Việt.
+1. **One file under 500 lines.** Split when it grows past that; never cut content to fit.
+2. **Draw it if it can be drawn.** Diagrams and tables instead of prose.
+3. **Explain in as few words as possible.** If one sentence does the job, do not write three. No preamble, no summary.
+4. **One design only.** The doc describes the current state; it does not narrate history or speculate about the future.
+5. **English throughout**, including technical terms.
 
-## Chọn hình thức
+## Choosing the form
 
-| Muốn nói | Dùng |
+| To express | Use |
 |---|---|
-| Luồng, thứ tự, ai gọi ai | sequence diagram ASCII |
-| So sánh nhiều chiều | bảng |
-| Danh sách điều kiện | bảng, không phải bullet lồng nhau |
-| Lý do một quyết định | 1–3 câu, đặt ngay dưới quyết định đó |
-| Cảnh báo | **bold** một dòng |
-| Định dạng dữ liệu | code block |
+| A flow, an ordering, who calls whom | ASCII sequence diagram |
+| A multi-dimensional comparison | table |
+| A list of conditions | table, never nested bullets |
+| The reason behind a decision | 1–3 sentences, placed directly under that decision |
+| A warning | one **bold** line |
+| A data format | code block |
 
-Đừng viết đoạn văn khi bảng nói được. Đừng viết bullet khi một câu nói được.
+Do not write a paragraph where a table works. Do not write a bullet where one sentence works.
 
-## Diagram
+## Diagrams
 
-Sequence diagram ba bên — lifeline cố định ở **cột 8 / 53 / 78**:
+Three-party sequence diagram — lifelines fixed at **columns 8 / 53 / 78**:
 
 ```
-   Bên trái                                    Bên giữa                Bên phải
+   Left party                                  Middle party            Right party
         │                                            │                        │
-   A1   │── gọi ────────────────────────────────────►│                        │
-        │◄── trả về ─────────────────────────────────│                        │
+   A1   │── call ───────────────────────────────────►│                        │
+        │◄── return ─────────────────────────────────│                        │
         │                                            │                        │
-   A2   │──┐ việc chạy ngay trong máy                │                        │
-        │◄─┘ dòng hai của cùng việc đó               │                        │
+   A2   │──┐ work done locally on this side          │                        │
+        │◄─┘ second line of that same work           │                        │
         │                                            │                        │
-   A3   │── gọi thẳng ra ngoài ─────────────────────────────────────────────►│
-        │                                            │── bên giữa gọi ra ───►│
+   A3   │── call straight out to the right ──────────────────────────────────►│
+        │                                            │──┐ middle party's      │
+        │                                            │◄─┘ own local work      │
 ```
 
-**Ba luật, cả ba đều từ lỗi đã mắc:**
+**Three rules, all three learned from mistakes already made:**
 
-1. **Thao tác cục bộ vẽ bằng self-loop `──┐ / ◄─┘`, giữ nguyên lifeline các bên khác.** Kéo ngang xoá mất lifeline thì người đọc tưởng ba bên cùng làm.
-2. **Lời gọi mạng phải là mũi tên.** Viết thành chữ trong cột là giấu mất một round-trip — kể cả khi bên gọi là server của mình.
-3. **Thao tác không ra mạng thì không được có mũi tên ra ngoài.** Vẽ ngược lại là sai về bản chất, không phải sai thẩm mỹ.
+1. **Local work is a self-loop `──┐ / ◄─┘`, and every other lifeline stays intact.** Running the text across the page erases a lifeline, and the reader assumes all parties were involved.
+2. **A network call must be an arrow.** Writing it as text inside a column hides a round-trip — including when the caller is our own server.
+3. **Work that never leaves the machine must never have an outbound arrow.** Drawing it the other way is wrong about the mechanism, not merely ugly.
 
-Còn lại:
+The rest:
 
-- Đánh số bước theo nền tảng: `A1…An` cho Android, `I1…In` cho iOS.
-- `✅ ❌ ⚠️` chiếm **2 cột** khi căn lề. Sinh bằng script rồi assert, đừng đếm tay.
-- Không dùng box hở bụng kiểu `┌── TIÊU ĐỀ ──┐`. Dùng heading markdown.
-- Vẽ xong rà lại từng mũi tên: **ai gọi, ai ký, có ra mạng không.** Diagram sai tệ hơn không có diagram.
+- Number steps per platform: `A1…An` for Android, `I1…In` for iOS.
+- `✅ ❌ ⚠️` occupy **2 columns** when aligning. Generate with a script and assert, never count by hand.
+- No open-bellied boxes like `┌── TITLE ──┐`. Use markdown headings.
+- After drawing, re-read every arrow: **who calls, who signs, does it leave the machine.** A wrong diagram is worse than no diagram.
 
-## Khi nào tách file
+## When to split a file
 
-- File chạm 500 dòng.
-- Hai chủ đề độc lập nhau.
-- Một phần chỉ đúng cho một nền tảng.
+- The file reaches 500 lines.
+- Two topics are independent of each other.
+- A section is true for one platform only.
 
-Đặt tên `docs/NN-chu-de.md`, thêm một dòng vào bảng §Doc của README.
+Name it `docs/NN-topic.md` and add a row to the README's §Docs table.
 
-Nội dung trùng nhau giữa hai file thì **giữ một chỗ, chỗ kia link sang** — kèm số mục, ví dụ `[docs/01 §3.1](docs/01-platform-feasibility.md)`.
+When two files would overlap, **keep it in one place and link from the other** — with the section number, e.g. `[docs/01 §3.1](docs/01-platform-feasibility.md)`.
 
-## Thuật ngữ
+## Evidence
 
-Giữ nguyên tiếng Anh: enroll, renew, revoke, attestation, freshness, transient/permanent, canonical string, background, identity/identifier, hard-block, raw ECDSA, hardware-backed key, state machine, backoff.
+Every conclusion links to the primary source at the point where it is stated — vendor documentation, an RFC, or a reachable endpoint. No separate sources section; the link belongs where the claim is.
 
-Dịch ra chỉ tổ khó tra cứu. Chỉ tiếng Việt phần diễn giải.
+Verify a URL resolves before pasting it, and verify the anchor exists, not just the page.
 
-Danh sách đầy đủ ở [README §Thuật ngữ](README.md).
+Mark anything without an official source as `⚠️` and say what has to be measured or dumped from a real device before it can be trusted.
 
-## Cấm
+## Prohibited
 
-| | Thay bằng |
+| | Replace with |
 |---|---|
-| "Trong phần này chúng ta sẽ…" | vào thẳng nội dung |
-| "Như đã đề cập ở trên…" | link tới mục đó |
-| "Bản trước", "trước đây", "đã đổi thành" | mô tả trạng thái hiện tại |
-| Lặp nội dung file khác | link |
-| Emoji trang trí | không dùng. `✅ ❌ ⚠️` chỉ làm dấu trạng thái trong bảng |
-| Đoạn văn ba câu giải thích một bảng | một câu, hoặc bỏ |
+| "In this section we will…" | the content itself |
+| "As mentioned above…" | a link to that section |
+| "Previously", "used to be", "was changed to" | describe the current state |
+| "Later we could", "in a future version" | leave it out entirely |
+| Duplicating another file's content | a link |
+| Decorative emoji | none. `✅ ❌ ⚠️` are status markers in tables only |
+| A three-sentence paragraph explaining a table | one sentence, or nothing |
 
-## Chỗ chưa chốt
+## Implementation detail
 
-Ghi thẳng vào doc, đừng giấu. Dùng `⚠️` + link tới câu hỏi tương ứng (`Q3`, `A7`…), và nếu là ô trong diagram thì để `???` cho thấy nó là lỗ chứ không phải quên.
+The README states the idea and whether it is technically feasible. Field-level encodings, normalisation quirks, library choices, and error-code handling belong in the code, not here.
+
+## Open questions
+
+Write them into the doc, never hide them. Mark with `⚠️` and state the question inline where it bites. If it is a cell in a diagram, put `???` so it reads as a gap rather than an oversight.
