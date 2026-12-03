@@ -421,6 +421,12 @@ The full code list is settled in the implementation, not here. Three rules for c
 | An unknown code is **adverse** | Never ignore it. A new code is always a newly detected bad signal |
 | `trust` summarises `reasons` | A customer who wants to decide for themselves can read `reasons` and ignore `trust` |
 
+## Docs
+
+| File | Covers |
+|---|---|
+| [docs/01-attestation-and-key-origin.md](docs/01-attestation-and-key-origin.md) | Where Android and iOS keys live, whether the server can tell, attestation quotas |
+
 ## Glossary
 
 | Term | Meaning |
