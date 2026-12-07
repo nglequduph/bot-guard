@@ -39,7 +39,7 @@ What the attestation tells BotGuard, and where it lands in the cert:
 | Bootloader locked, OS verified | ✅ `locked`, `boot` | ❌ Apple signs nothing about device state |
 | OS security patch level | ✅ `patch` | ❌ |
 | Overall grade | ✅ `trust` + `reasons` | — |
-| Which device | `sub` | `sub` |
+| Which device | ⚠️ not from the hardware: `sub` derives from `device_id` (SSAID) that the app declares; the attestation proves only that the genuine app on this device declared it | ⚠️ same: `device_id` is the IDFV the app keeps in the Keychain |
 
 The backend verifies each sensitive request and learns two things: whether the enrolled device really signed it, and how far that device can be trusted. With both it decides to block the request or let it through, and it can refuse a key without `bio` where the security level demands one.
 
@@ -52,28 +52,6 @@ The backend verifies each sensitive request and learns two things: whether the e
 | A device farm: one person running scripts on many phones | works | with `bio`: each sensitive action needs a finger or face on that phone, so the farm needs a person per action |
 | Copy the credential to another machine | possible | impossible: the key never leaves the hardware |
 | What the backend knows about the device | nothing | which device (`sub`); on Android also its `trust` |
-
-## Strengths and limits
-
-| Strength | How |
-|---|---|
-| Stops **API abuse**: a valid login replayed from Postman or a script | Every request to a protected endpoint is also signed by a key that **never leaves the device's secure hardware** |
-| Stops **Sybil**: one person creating many identities | `sub` derives from the device, so one device yields one `sub` |
-| Stops **cheap device farms**, when `bio` is on: one person scripting many phones | Every sensitive signature needs a live fingerprint or face on that phone. On Android the check runs inside the secure hardware, so even a rooted phone cannot skip it ([docs/01 §Android key creation](docs/01-attestation-and-key-origin.md#android-key-creation)) |
-| Not in the traffic path | The backend verifies with BotGuard's public key alone: no network, no DB, no state. BotGuard is needed only to enroll and renew |
-
-| Limit | Effect | Details |
-|---|---|---|
-| A farm of real devices | Real hardware passes attestation, so the floor is one physical device per `sub`. With `bio` a script is not enough either, but a person at each phone still passes: a fingerprint proves a human touched the phone, not a different human per phone | — |
-| A rooted or jailbroken device signing on a script's behalf | The key cannot leave, but on Android the attacker can still ask Keystore to sign with it on that device; an unlocked bootloader shows as `trust: low`. iOS has no jailbreak signal | [docs/01 §Android key creation](docs/01-attestation-and-key-origin.md#android-key-creation), [docs/03 §Trust level](docs/03-enroll.md#trust-level--android-only) |
-| iOS device health | No `trust` level, and rooting after enroll is never caught | [docs/04 §3](docs/04-renew.md#3-android-vs-ios) |
-| iOS key location and biometric | That `pub_dev` lives in the Secure Enclave and needs a fingerprint or face rests on our SDK's code, not on anything Apple signs | [docs/03 §3](docs/03-enroll.md#3-ios) |
-| Key loss | Uninstall, iOS backup restore, factory reset: the device enrolls again. Factory reset and iOS restore give a new `sub` |
-| No biometric on the phone, when `bio` is on | A phone with no enrolled fingerprint or face, or only a weak (Class 2) sensor, cannot create the key. ⚠️ What such a user gets is not decided | [docs/01 §Android key creation](docs/01-attestation-and-key-origin.md#android-key-creation) |
-| Biometric change, when `bio` is on | Adding or removing a fingerprint invalidates the key; the device enrolls again | [docs/01 §Android key creation](docs/01-attestation-and-key-origin.md#android-key-creation), [§iOS key creation](docs/01-attestation-and-key-origin.md#ios-key-creation) | [docs/03 §4](docs/03-enroll.md#4-re-enroll--key-loss) |
-| Dual-app / secondary user | ⚠️ An extra `sub` appears. Unsolved | [docs/02 §`sub`](docs/02-cert.md#sub) |
-| Unprotected endpoints | They keep only the login | [docs/05](docs/05-send-request.md) |
-| Who the user is | `sub` identifies a device, not a person. The login stays | — |
 
 ## Docs
 
