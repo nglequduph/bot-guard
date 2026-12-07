@@ -1,0 +1,80 @@
+# Device certificate
+
+What a customer receives in `X-BotGuard-Cert` and verifies at step 1 of [README §4](../README.md#4-send-request).
+
+## Format
+
+JWS compact, [`ES256`](https://datatracker.ietf.org/doc/html/rfc7518#section-3.4). Not X.509 — customers should not have to pull in an ASN.1 library just to read a handful of fields.
+
+```json
+{
+  "iss": "https://botguard.example.com",
+  "sub": "dev_7QJ8M2XKPB4NRZ3TFH0V5W6YEC",
+  "aud": "com.customer.app",
+  "iat": 1786435200,
+  "exp": 1786521600,
+
+  "cnf": { "jwk": { "kty":"EC","crv":"P-256","x":"...","y":"..." } },
+
+  "plat":  "android",
+  "trust": "high",
+  "reasons": ["ok"],
+  "sec":   "tee",
+  "boot":  "green",
+  "locked": true,
+  "patch": "2026-07-05"
+}
+```
+
+`cnf.jwk` is `pub_dev` — this is what separates the cert from a bearer token: holding the cert signs nothing, because `priv_dev` never leaves the device's secure hardware.
+
+Every other field comes from manufacturer-signed data, **except `sub`**, which derives from the app-declared `device_id`.
+
+`plat: ios` is markedly poorer. Apple signs no device information at all and does not attest where `pub_dev` lives, so the iOS cert drops `trust`, `reasons`, `sec`, `boot`, `locked`, and `patch` entirely:
+
+```json
+{
+  "iss": "https://botguard.example.com",
+  "sub": "dev_7QJ8M2XKPB4NRZ3TFH0V5W6YEC",
+  "aud": "com.customer.app",
+  "iat": 1786435200,
+  "exp": 1786521600,
+
+  "cnf": { "jwk": { "kty":"EC","crv":"P-256","x":"...","y":"..." } },
+
+  "plat": "ios"
+}
+```
+
+**Customers must branch on `plat`.** A policy written as `trust !== "low"` passes every iOS cert by accident, because the field is absent rather than low.
+
+## `sub`
+
+A hash of `device_id` + `app_id`. Customers use it to identify **which device, in which app**.
+
+`device_id` is [SSAID](https://developer.android.com/reference/android/provider/Settings.Secure#ANDROID_ID) on Android, and the Keychain-held IDFV on iOS.
+
+Three things **change `sub`**; the last one is an operational trap:
+
+| | Effect | Handling |
+|---|---|---|
+| Factory reset | that device gets a new `sub` | Intentional. The only clean-slate path |
+| Dual-app / secondary user | an extra `sub` appears | ⚠️ **Unsolved.** SSAID is additionally scoped by Android user. iOS is immune, having no multi-user |
+| **Rotating the APK signing key** | **every device gets a new `sub`** | SSAID is scoped by *app-signing key*, not by package. Treat it as resetting the entire user base |
+
+## `reasons`
+
+`trust` states the **level**; `reasons` states **why**. Always present, always an array — a device can fail several ways at once.
+
+```json
+{ "trust": "high",   "reasons": ["ok"] }
+{ "trust": "low",    "reasons": ["bootloader_unlocked", "key_revoked"] }
+```
+
+The full code list is settled in the implementation, not here. Three rules for customers parsing it:
+
+| | |
+|---|---|
+| Codes are a **stable enum** | snake_case, append-only, an existing code never changes meaning |
+| An unknown code is **adverse** | Never ignore it. A new code is always a newly detected bad signal |
+| `trust` summarises `reasons` | A customer who wants to decide for themselves can read `reasons` and ignore `trust` |
