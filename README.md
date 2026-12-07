@@ -22,11 +22,11 @@ Currently a request is trusted because it carries a JWT, and a JWT comes from a 
 
 | Step | What happens | Details |
 |---|---|---|
-| 1. Key in hardware | At first launch the phone's secure hardware — TEE on Android, Secure Enclave on iOS — creates a P-256 key. Its private half `priv_dev` can never be copied out | [docs/03 §1](docs/03-enroll.md#1-device-key) |
+| 1. Key in hardware | At first launch the phone's secure hardware — TEE on Android, Secure Enclave on iOS — creates a P-256 key. Its private half `priv_dev` can never be copied out. Optional, by the security level the app needs: the key also requires a fingerprint or face on every use (`bio`) | [docs/03 §1](docs/03-enroll.md#1-device-key) |
 | 2. Get an attestation | The device obtains a signed statement that this key belongs to the genuine app on a real device, and what state that device is in. Android: the TEE signs it **on the device**, with an attestation key Google certified in advance. iOS: the app asks **Apple's server** to sign it (`attestKey()`). The app sends it to BotGuard (CA) | [docs/03 §2](docs/03-enroll.md#2-android), [§3](docs/03-enroll.md#3-ios) |
 | 3. Verify and issue the cert | BotGuard checks the signature chain up to Google's or Apple's root, which are pinned in BotGuard, so it never calls Google or Apple. It then reads what the attestation says about the device and writes it into a cert valid for 24h, signed by BotGuard | [docs/03](docs/03-enroll.md), [docs/02](docs/02-cert.md) |
 | 4. Renew in the background | Before the cert expires the device proves itself again and gets a new cert. Android re-measures the device every time. `sub` never changes | [docs/04](docs/04-renew.md) |
-| 5. Sign sensitive requests | The app signs each request to a **protected endpoint** with `priv_dev` and sends request + signature + cert | [docs/05](docs/05-send-request.md) |
+| 5. Sign sensitive requests | The app signs each request to a **protected endpoint** with `priv_dev` and sends request + signature + cert. Optional: with `bio` on, the user confirms each signature with a fingerprint or face first | [docs/05](docs/05-send-request.md) |
 | 6. Verify on the backend | The backend — server or API gateway — checks that BotGuard signed the cert, then checks the request signature with the public key inside it. BotGuard is never in the traffic path. On AWS API Gateway a Lambda authorizer does not receive the body, so the signature check runs in the backend handler | [docs/05](docs/05-send-request.md#aws-api-gateway), [docs/02](docs/02-cert.md) |
 
 What the attestation tells BotGuard, and where it lands in the cert:
@@ -35,24 +35,23 @@ What the attestation tells BotGuard, and where it lands in the cert:
 |---|---|---|
 | The genuine app created the key | ✅ package + signing-cert digest, checked at enroll | ✅ App ID (`rpIdHash`), checked at enroll |
 | Where the key lives | ✅ `sec`: TEE or StrongBox | ⚠️ not attested; rests on our SDK's code |
+| Whether the key needs a fingerprint or face on every use | ✅ `bio`, read from the attestation | ⚠️ `bio` as declared by our SDK; not attested |
 | Bootloader locked, OS verified | ✅ `locked`, `boot` | ❌ Apple signs nothing about device state |
 | OS security patch level | ✅ `patch` | ❌ |
 | Overall grade | ✅ `trust` + `reasons` | — |
 | Which device | `sub` | `sub` |
 
-The backend verifies each sensitive request and learns two things: whether the enrolled device really signed it, and how far that device can be trusted. With both it decides to block the request or let it through.
+The backend verifies each sensitive request and learns two things: whether the enrolled device really signed it, and how far that device can be trusted. With both it decides to block the request or let it through, and it can refuse a key without `bio` where the security level demands one.
 
-## JWT only vs JWT + device signature
+## Without vs with bot-guard
 
-| | JWT only (current) | JWT + device signature (bot-guard) |
+| | Without bot-guard | With bot-guard |
 |---|---|---|
-| What a script needs to call a sensitive endpoint | a username and password | the physical device, whose secure hardware must sign the request |
-| Can the credential be copied off the device | yes: a JWT is a bearer token | no: `priv_dev` never leaves the TEE / Secure Enclave; the cert alone signs nothing |
-| Does the backend know a real device running the genuine app sent it | no | yes: the cert is issued only after a hardware attestation |
-| One person, many accounts | free | one device yields one `sub` |
-| Simple vs sensitive actions | one layer for both | sensitive endpoints get a second layer |
-| Extra work at the backend per sensitive request | — | two ECDSA verifications, no network, no DB |
-| Replaces the login | — | no: the JWT says **who**, the cert says **which device** |
+| Send a sensitive request from a script | possible: a login is enough | not without the device: its secure hardware must sign the request |
+| Run 1,000 sessions in parallel | one script on a PC | 1,000 real devices |
+| A device farm: one person running scripts on many phones | works | with `bio`: each sensitive action needs a finger or face on that phone, so the farm needs a person per action |
+| Copy the credential to another machine | possible | impossible: the key never leaves the hardware |
+| What the backend knows about the device | nothing | which device (`sub`); on Android also its `trust` |
 
 ## Strengths and limits
 
@@ -60,15 +59,18 @@ The backend verifies each sensitive request and learns two things: whether the e
 |---|---|
 | Stops **API abuse**: a valid login replayed from Postman or a script | Every request to a protected endpoint is also signed by a key that **never leaves the device's secure hardware** |
 | Stops **Sybil**: one person creating many identities | `sub` derives from the device, so one device yields one `sub` |
+| Stops **cheap device farms**, when `bio` is on: one person scripting many phones | Every sensitive signature needs a live fingerprint or face on that phone. On Android the check runs inside the secure hardware, so even a rooted phone cannot skip it ([docs/01 §Android key creation](docs/01-attestation-and-key-origin.md#android-key-creation)) |
 | Not in the traffic path | The backend verifies with BotGuard's public key alone: no network, no DB, no state. BotGuard is needed only to enroll and renew |
 
 | Limit | Effect | Details |
 |---|---|---|
-| A farm of real devices | Real hardware passes attestation. The floor is one physical device per `sub` | — |
+| A farm of real devices | Real hardware passes attestation, so the floor is one physical device per `sub`. With `bio` a script is not enough either, but a person at each phone still passes: a fingerprint proves a human touched the phone, not a different human per phone | — |
 | A rooted or jailbroken device signing on a script's behalf | The key cannot leave, but on Android the attacker can still ask Keystore to sign with it on that device; an unlocked bootloader shows as `trust: low`. iOS has no jailbreak signal | [docs/01 §Android key creation](docs/01-attestation-and-key-origin.md#android-key-creation), [docs/03 §Trust level](docs/03-enroll.md#trust-level--android-only) |
 | iOS device health | No `trust` level, and rooting after enroll is never caught | [docs/04 §3](docs/04-renew.md#3-android-vs-ios) |
-| iOS key location | That `pub_dev` lives in the Secure Enclave rests on our SDK's code, not on anything Apple signs | [docs/03 §3](docs/03-enroll.md#3-ios) |
-| Key loss | Uninstall, iOS backup restore, factory reset: the device enrolls again silently. Factory reset and iOS restore give a new `sub` | [docs/03 §4](docs/03-enroll.md#4-re-enroll--key-loss) |
+| iOS key location and biometric | That `pub_dev` lives in the Secure Enclave and needs a fingerprint or face rests on our SDK's code, not on anything Apple signs | [docs/03 §3](docs/03-enroll.md#3-ios) |
+| Key loss | Uninstall, iOS backup restore, factory reset: the device enrolls again. Factory reset and iOS restore give a new `sub` |
+| No biometric on the phone, when `bio` is on | A phone with no enrolled fingerprint or face, or only a weak (Class 2) sensor, cannot create the key. ⚠️ What such a user gets is not decided | [docs/01 §Android key creation](docs/01-attestation-and-key-origin.md#android-key-creation) |
+| Biometric change, when `bio` is on | Adding or removing a fingerprint invalidates the key; the device enrolls again | [docs/01 §Android key creation](docs/01-attestation-and-key-origin.md#android-key-creation), [§iOS key creation](docs/01-attestation-and-key-origin.md#ios-key-creation) | [docs/03 §4](docs/03-enroll.md#4-re-enroll--key-loss) |
 | Dual-app / secondary user | ⚠️ An extra `sub` appears. Unsolved | [docs/02 §`sub`](docs/02-cert.md#sub) |
 | Unprotected endpoints | They keep only the login | [docs/05](docs/05-send-request.md) |
 | Who the user is | `sub` identifies a device, not a person. The login stays | — |
@@ -93,7 +95,7 @@ The backend verifies each sensitive request and learns two things: whether the e
 | **Attestation** | Evidence signed by Apple/Google that a real device running the genuine app generated (Android) or announced (iOS) `pub_dev` |
 | **Assertion** | iOS. A Secure Enclave signature proving the App Attest key still exists. Unlimited calls |
 | **Freshness** | Attestation that was *just produced*, not a replayed old one — guaranteed by binding our challenge into it |
-| **Device key** (`pub_dev` / `priv_dev`) | The P-256 keypair generated inside the TEE or Secure Enclave. Signs every protected request; `priv_dev` never leaves the hardware |
+| **Device key** (`pub_dev` / `priv_dev`) | The P-256 keypair generated inside the TEE or Secure Enclave. Signs every protected request, after a fingerprint or face check when `bio` is on; `priv_dev` never leaves the hardware |
 | **Backend** | The server or API gateway that receives the app's requests and verifies the cert and the request signature |
 | **Protected endpoint** | An endpoint marked as sensitive. The backend rejects requests to it that carry no valid device signature ([docs/05](docs/05-send-request.md)) |
 | **App Attest key** | iOS only. The key Apple attests. Signs the enroll attestation and renewal assertions, never a request |
