@@ -1,6 +1,6 @@
 # Attestation and key origin
 
-What Android and iOS can prove to a server about a key the app creates: where the private key lives, whether a software key is detectable, and what limits attestation has. The enroll flows that use these mechanisms are in [README §1](../README.md#1-android) and [README §2](../README.md#2-ios).
+What Android and iOS can prove to a server about a key the app creates: where the private key lives, whether a software key is detectable, and what limits attestation has. The enroll flows that use these mechanisms are in [docs/03 §2](03-enroll.md#2-android) and [docs/03 §3](03-enroll.md#3-ios).
 
 ## 1. Android
 
@@ -172,7 +172,7 @@ App Attest's own limits:
 |---|---|
 | "an attacker that modifies the device's operating system might bypass restrictions" | [Assessing fraud risk](https://developer.apple.com/documentation/devicecheck/assessing-fraud-risk#overview) |
 | Device unsupported → the server "can no longer require assertions" | [Establishing §Check for availability](https://developer.apple.com/documentation/devicecheck/establishing-your-app-s-integrity#Check-for-availability) |
-| No device-state signal (jailbreak, boot state) | [README §2](../README.md#2-ios) |
+| No device-state signal (jailbreak, boot state) | [docs/03 §3](03-enroll.md#3-ios) |
 
 ## 3. What the server can verify
 

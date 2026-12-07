@@ -1,6 +1,6 @@
 # Device certificate
 
-What a customer receives in `X-BotGuard-Cert` and verifies at step 1 of [README §4](../README.md#4-send-request).
+What a customer receives in `X-BotGuard-Cert` and verifies at step 1 of [docs/05](05-send-request.md).
 
 ## Format
 
