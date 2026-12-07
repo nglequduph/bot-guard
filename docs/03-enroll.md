@@ -6,8 +6,6 @@ First launch, or after key loss: the device creates its key, the hardware attest
 
 A P-256 key signs every request to a protected endpoint. It is generated inside the TEE (Android) or the Secure Enclave (iOS), and its private half `priv_dev` never leaves it; the cert carries the public half `pub_dev`.
 
-Why hardware: [README §The approach](../README.md#the-approach).
-
 | Setting | Value | Why |
 |---|---|---|
 | Curve | P-256 | The Secure Enclave "works only with NIST P-256 elliptic curve keys" ([source](https://developer.apple.com/documentation/security/protecting-keys-with-the-secure-enclave#overview)), so both platforms use it |
@@ -62,7 +60,7 @@ A4 sends four things:
 
 The server recomputes `chal_bind` from the first two fields and compares it against `attestationChallenge` in the chain. Only on a match is `device_id` provably what that device announced.
 
-`pop` catches an SDK bug where the chain comes from one Keystore alias and requests are signed with another, a risk renewal's key swap adds. Without it the cert is issued fine and then **every later request fails on the customer side**, silently and painfully.
+`pop` catches an SDK bug where the chain comes from one Keystore alias and requests are signed with another, a risk renewal's key swap adds. Without it the cert is issued fine and then **every later request fails at the backend**, silently and painfully.
 
 The CA verifies entirely offline:
 
@@ -111,9 +109,9 @@ The v1 defence is **CRL**, and nothing else — it only catches keys Google alre
 | On a CRL hit | **demote to `trust: low`** and add a code to `reasons`. The cert is still issued |
 | Google down | serve the stale cache, **never block enroll** |
 
-Enroll is not refused: one CRL entry is a **batch key**, and behind it sit hundreds of thousands of real devices. Blocking them all punishes users for an OEM's mistake. Demotion is enough — a leaked key only ever produces `low` certs, which any customer policy rejecting `low` ignores.
+Enroll is not refused: one CRL entry is a **batch key**, and behind it sit hundreds of thousands of real devices. Blocking them all punishes users for an OEM's mistake. Demotion is enough — a leaked key only ever produces `low` certs, which any backend policy rejecting `low` ignores.
 
-The reason must be recorded, though, because the cert now contradicts itself: `boot: green`, `locked: true`, `sec: tee`, yet `trust: low`. A customer who skips `trust` and reads the raw fields would be misled. The cause travels in [`reasons`](02-cert.md#reasons).
+The reason must be recorded, though, because the cert now contradicts itself: `boot: green`, `locked: true`, `sec: tee`, yet `trust: low`. A backend that skips `trust` and reads the raw fields would be misled. The cause travels in [`reasons`](02-cert.md#reasons).
 
 ## 3. iOS
 
@@ -128,7 +126,7 @@ iOS uses two keys: Apple attests only the App Attest key, and that key signs onl
 | In the cert | ✅ `cnf.jwk` | ❌ |
 | Attested by Apple | ⚠️ indirectly: Apple signs that the genuine app announced `pub_dev` ([docs/01 §iOS: hardware or software](01-attestation-and-key-origin.md#ios-hardware-or-software)) | ✅ |
 
-Requests are not signed with the App Attest key: `DCAppAttestService` signs only through `generateAssertion()`, whose output a customer would have to parse and whose counter needs state at the gateway.
+Requests are not signed with the App Attest key: `DCAppAttestService` signs only through `generateAssertion()`, whose output the backend would have to parse and whose counter needs state there.
 
 **That `pub_dev` lives in the Secure Enclave rests on our SDK's code, not on anything Apple signs.**
 
@@ -171,7 +169,7 @@ Source flow: [Establishing your app's integrity](https://developer.apple.com/doc
 | Root/jailbreak signal | `boot` + `locked` signed by the TEE | **nothing at all** |
 | Stable `device_id` | SSAID, provided by the OS | IDFV + Keychain, held by the app |
 
-**iOS certs carry no `trust` and no `reasons`.** With no verified boot and no jailbreak signal there is nothing to grade, and a constant field carries no information. [Trust level](#trust-level--android-only) is an Android-only concept; on iOS the customer branches on `plat` instead.
+**iOS certs carry no `trust` and no `reasons`.** With no verified boot and no jailbreak signal there is nothing to grade, and a constant field carries no information. [Trust level](#trust-level--android-only) is an Android-only concept; on iOS the backend branches on `plat` instead.
 
 I5 sends six things:
 
@@ -184,7 +182,7 @@ I5 sends six things:
 | `attestation` | CBOR object from `attestKey()`: `x5c`, `receipt`, `authData` | **Apple** |
 | `pop` | `ECDSA_sign(priv_dev, "botguard-pop-v1" ‖ nonce)` | the device key |
 
-`pop` is here because Apple's signature proves the app *announced* this `pub_dev`, not that it holds the matching `priv_dev`. Without it a mismatched key still gets a cert, and every later request fails silently on the customer side.
+`pop` is here because Apple's signature proves the app *announced* this `pub_dev`, not that it holds the matching `priv_dev`. Without it a mismatched key still gets a cert, and every later request fails silently at the backend.
 
 The server never receives `chal_bind` — it rebuilds it from the first three fields and compares against the credCert extension:
 

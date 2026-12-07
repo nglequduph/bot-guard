@@ -1,16 +1,16 @@
 # Device certificate
 
-What a customer receives in `X-BotGuard-Cert` and verifies at step 1 of [docs/05](05-send-request.md).
+What the backend receives in `X-BotGuard-Cert` and verifies at step 1 of [docs/05](05-send-request.md).
 
 ## Format
 
-JWS compact, [`ES256`](https://datatracker.ietf.org/doc/html/rfc7518#section-3.4). Not X.509 — customers should not have to pull in an ASN.1 library just to read a handful of fields.
+JWS compact, [`ES256`](https://datatracker.ietf.org/doc/html/rfc7518#section-3.4). Not X.509 — the backend should not have to pull in an ASN.1 library just to read a handful of fields.
 
 ```json
 {
   "iss": "https://botguard.example.com",
   "sub": "dev_7QJ8M2XKPB4NRZ3TFH0V5W6YEC",
-  "aud": "com.customer.app",
+  "aud": "com.example.app",
   "iat": 1786435200,
   "exp": 1786521600,
 
@@ -36,7 +36,7 @@ Every other field comes from manufacturer-signed data, **except `sub`**, which d
 {
   "iss": "https://botguard.example.com",
   "sub": "dev_7QJ8M2XKPB4NRZ3TFH0V5W6YEC",
-  "aud": "com.customer.app",
+  "aud": "com.example.app",
   "iat": 1786435200,
   "exp": 1786521600,
 
@@ -46,11 +46,11 @@ Every other field comes from manufacturer-signed data, **except `sub`**, which d
 }
 ```
 
-**Customers must branch on `plat`.** A policy written as `trust !== "low"` passes every iOS cert by accident, because the field is absent rather than low.
+**The backend must branch on `plat`.** A policy written as `trust !== "low"` passes every iOS cert by accident, because the field is absent rather than low.
 
 ## `sub`
 
-A hash of `device_id` + `app_id`. Customers use it to identify **which device, in which app**.
+A hash of `device_id` + `app_id`. The backend uses it to identify **which device, in which app**.
 
 `device_id` is [SSAID](https://developer.android.com/reference/android/provider/Settings.Secure#ANDROID_ID) on Android, and the Keychain-held IDFV on iOS.
 
@@ -71,10 +71,10 @@ Three things **change `sub`**; the last one is an operational trap:
 { "trust": "low",    "reasons": ["bootloader_unlocked", "key_revoked"] }
 ```
 
-The full code list is settled in the implementation, not here. Three rules for customers parsing it:
+The full code list is settled in the implementation, not here. Three rules for the backend parsing it:
 
 | | |
 |---|---|
 | Codes are a **stable enum** | snake_case, append-only, an existing code never changes meaning |
 | An unknown code is **adverse** | Never ignore it. A new code is always a newly detected bad signal |
-| `trust` summarises `reasons` | A customer who wants to decide for themselves can read `reasons` and ignore `trust` |
+| `trust` summarises `reasons` | A backend that wants to decide for itself can read `reasons` and ignore `trust` |
