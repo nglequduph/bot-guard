@@ -2,6 +2,8 @@
 
 First launch, or after key loss: the device creates its key, the hardware attests it, and BotGuard (CA) issues the first cert. The approach is in [README](../README.md#the-approach).
 
+**⚠️ Open: this page describes the device key without `bio`. How `bio` changes §1, enroll and renew is not specified.**
+
 ## 1. Device key
 
 A P-256 key signs every request to a protected endpoint. It is generated inside the TEE (Android) or the Secure Enclave (iOS), and its private half `priv_dev` never leaves it; the cert carries the public half `pub_dev`.

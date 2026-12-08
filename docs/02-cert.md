@@ -2,6 +2,8 @@
 
 What the backend receives in `X-BotGuard-Cert` and verifies at step 1 of [docs/05](05-send-request.md).
 
+**⚠️ Open: the cert records `bio` ([README §The approach](../README.md#the-approach)), but the format below has no field for it yet.**
+
 ## Format
 
 JWS compact, [`ES256`](https://datatracker.ietf.org/doc/html/rfc7518#section-3.4). Not X.509 — the backend should not have to pull in an ASN.1 library just to read a handful of fields.
