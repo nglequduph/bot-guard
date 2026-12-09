@@ -22,8 +22,8 @@ Currently a request is trusted because it carries a JWT, and a JWT comes from a 
 
 | Step | What happens | Details |
 |---|---|---|
-| 1. Key in hardware | At first launch the phone's secure hardware — TEE on Android, Secure Enclave on iOS — creates a P-256 key. Its private half `priv_dev` can never be copied out. Optional, by the security level the app needs: the key also requires a fingerprint or face on every use (`bio`) | [docs/01 §1](docs/01-enroll.md#1-device-key) |
-| 2. Get an attestation | The device obtains a signed statement that this key belongs to the genuine app on a real device, and what state that device is in. Android: the TEE signs it **on the device**, with an attestation key Google certified in advance. iOS: the app asks **Apple's server** to sign it (`attestKey()`). The app sends it to BotGuard (CA) | [docs/01 §2](docs/01-enroll.md#2-android), [§3](docs/01-enroll.md#3-ios) |
+| 1. Key in hardware | At first launch the phone's secure hardware — TEE on Android, Secure Enclave on iOS — creates a P-256 key. Its private half `priv_dev` can never be copied out. Optional, by the security level the app needs: the key also requires a fingerprint or face on every use (`bio`) | [docs/01 §2](docs/01-enroll.md#2-device-key) |
+| 2. Get an attestation | The device obtains a signed statement that this key belongs to the genuine app on a real device, and what state that device is in. Android: the TEE signs it **on the device**, with an attestation key Google certified in advance. iOS: the app asks **Apple's server** to sign it (`attestKey()`). The app sends it to BotGuard (CA) | [docs/01 §1](docs/01-enroll.md#1-flow) |
 | 3. Verify and issue the cert | BotGuard checks the signature chain up to Google's or Apple's root, which are pinned in BotGuard, so it never calls Google or Apple. It then reads what the attestation says about the device and writes it into a cert valid for 24h, signed by BotGuard | [docs/01](docs/01-enroll.md), [docs/04](docs/04-cert.md) |
 | 4. Renew in the background | Before the cert expires the device proves itself again and gets a new cert. Android re-measures the device every time. `sub` never changes | [docs/02](docs/02-renew.md) |
 | 5. Sign sensitive requests | The app signs each request to a **protected endpoint** with `priv_dev` and sends request + signature + cert. Optional: with `bio` on, the user confirms each signature with a fingerprint or face first | [docs/03](docs/03-send-request.md) |
@@ -80,6 +80,6 @@ The backend verifies each sensitive request and learns two things: whether the e
 | **App Attest key** | iOS only. The key Apple attests. Signs the enroll attestation and renewal assertions, never a request |
 | **Device Certificate** | A JWS signed by our CA carrying `sub`, `pub_dev`, trust level, and expiry. "Cert" by role, not by X.509 format ([docs/04](docs/04-cert.md)) |
 | **`sub`** | The device identity. A hash of `device_id` + `app_id`. One device, one `sub`, across every device key it generates |
-| **Trust level** | `high` / `medium` / `low`, derived from security level plus verified boot in the chain. **Android only** — the field is absent on iOS ([docs/01](docs/01-enroll.md#trust-level--android-only)) |
+| **Trust level** | `high` / `medium` / `low`, derived from security level plus verified boot in the chain. **Android only** — the field is absent on iOS ([docs/01](docs/01-enroll.md#4-trust-level--android-only)) |
 | **API abuse** | Calling the API with a valid login from a script instead of the genuine app on a real device |
 | **Sybil** | One person creating many identities |

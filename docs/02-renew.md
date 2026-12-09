@@ -1,10 +1,10 @@
 # Renew
 
-Cert TTL is **24 hours**; the SDK renews in the background at **6 hours** remaining. Two things never change across renewals: `sub` and `device_id`. Losing the key is not a renewal: [docs/01 §4](01-enroll.md#4-re-enroll--key-loss).
+Cert TTL is **24 hours**; the SDK renews in the background at **6 hours** remaining. Two things never change across renewals: `sub` and `device_id`. Losing the key is not a renewal: [docs/01 §5](01-enroll.md#5-re-enroll--key-loss).
 
 ## 1. Android
 
-**Enroll again with a new device key** — A3' verifies exactly as [A4 in docs/01](01-enroll.md#2-android). The challenge is frozen at keygen, so a fresh attestation, and with it a recomputed `trust`, needs a fresh key.
+**Enroll again with a new device key** — A3' verifies exactly as [A4 in docs/01](01-enroll.md#android). The challenge is frozen at keygen, so a fresh attestation, and with it a recomputed `trust`, needs a fresh key.
 
 ```
    Mobile App                                  BotGuard (CA)
