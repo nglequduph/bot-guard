@@ -74,7 +74,15 @@ Once per app install: the phone creates a key in its secure hardware, Google or 
 | Who signs the attestation | the phone's TEE, with a key Google put there | Apple's server |
 | Enroll limit | ⚠️ none documented | under 100 per second across all users; at most 10 million new users per day ([source](https://developer.apple.com/documentation/devicecheck/preparing-to-use-the-app-attest-service#Onboard-users-gradually)) |
 | Detects a rooted or jailbroken phone | ✅ [§4](#4-trust-level--android-only) | ❌ Apple says nothing about the phone ([source](https://developer.apple.com/documentation/devicecheck/assessing-fraud-risk#overview)) |
-| Phone not supported | no secure hardware → enroll fails ([source](https://developer.android.com/reference/android/security/keystore/KeyGenParameterSpec.Builder#setAttestationChallenge(byte[]))) | Mac and most app extensions ([source](https://developer.apple.com/documentation/devicecheck/dcappattestservice/issupported)). ⚠️ What we do there is not decided |
+
+### Who cannot enroll
+
+| Case | Android | iOS |
+|---|---|---|
+| A real phone that cannot do it | phones launched before Android 8.0, or without Google Play: their attestation is not signed by Google ([source](https://developer.android.com/privacy-and-security/security-key-attestation#root_certificate)) | the app running on a Mac, and most app extensions ([source](https://developer.apple.com/documentation/devicecheck/dcappattestservice/issupported)); iOS older than 14 ([source](https://developer.apple.com/documentation/devicecheck/dcappattestservice)) |
+| → what we do | ⚠️ not decided: block protected actions, or let them through without a cert | ⚠️ not decided, same choice. Apple says to "gracefully bypass the service" ([source](https://developer.apple.com/documentation/devicecheck/establishing-your-app-s-integrity#Check-for-availability)) |
+| Emulator, PC, script | ✅ blocked: no attestation signed by Google ([source](https://developer.android.com/privacy-and-security/security-key-attestation#root_certificate)) | ✅ blocked: Apple signs only on Apple hardware ([source](https://developer.apple.com/documentation/devicecheck/establishing-your-app-s-integrity#Certify-the-key-pairs-as-valid)) |
+| Not a real phone, but passes anyway | only with a leaked attestation key. Google revokes it, usually "within several days" ([source](https://developer.android.com/privacy-and-security/security-key-attestation#qualifier)); BotGuard then marks it `trust: low` ([§4](#4-trust-level--android-only)). Keys Google delivers over the air cannot leak this way ([source](https://developer.android.com/privacy-and-security/security-key-attestation#qualifier)) | a modified iOS "might bypass restrictions" ([source](https://developer.apple.com/documentation/devicecheck/assessing-fraud-risk#overview)). Sign: one phone producing many keys. Apple counts them, but BotGuard must call Apple to read the count ([source](https://developer.apple.com/documentation/devicecheck/assessing-fraud-risk#Interpret-the-metric)). ⚠️ Not decided whether to use it |
 
 ## 2. Device key
 
@@ -86,6 +94,17 @@ Once per app install: the phone creates a key in its secure hardware, Google or 
 | Proof that it is in hardware | ✅ signed by Google ([source](https://developer.android.com/privacy-and-security/security-key-attestation#root_certificate)) | ⚠️ indirect: Apple confirms only our app; that the key is in hardware is our app's own claim |
 
 **Someone who controls the phone can still use the key on it, but cannot copy it to a PC or a server: every scripted session needs a real phone** ([source](https://developer.android.com/privacy-and-security/keystore#ExtractionPrevention)).
+
+### Q&A: a hacker holding the phone
+
+| Question | Answer |
+|---|---|
+| Can they take the cert and use it elsewhere? | No. The cert holds only the public key; signing needs the private key, which never leaves the phone ([docs/04](04-cert.md)) |
+| Can their own app ask the phone to sign with our app's key? | No. Each app's keys are usable only by that app ([Android](https://developer.android.com/privacy-and-security/keystore#WhichShouldIUse), [iOS](https://developer.apple.com/documentation/security/sharing-access-to-keychain-items-among-a-collection-of-apps#overview)) |
+| What if they root or jailbreak the phone, or inject code into our app? | Then the phone signs for them. Google: "the attacker might be able to use the app's keys but can't extract their key material" ([source](https://developer.android.com/privacy-and-security/keystore#ExtractionPrevention)). Apple warns of "a single compromised device to serve assertions to many subscribers" ([source](https://developer.apple.com/documentation/devicecheck/assessing-fraud-risk#overview)) |
+| So what do they gain? | One real phone per identity, signing one request at a time. Every request carries that phone's `sub`, so the backend can limit each `sub` ([docs/03](03-send-request.md)) |
+| Do we detect the rooted or jailbroken phone? | Android: an unlocked bootloader gives `trust: low` ([§4](#4-trust-level--android-only)). ⚠️ Rooted without unlocking the bootloader: no source says the attestation shows it. iOS: no signal. Apple counts keys per phone, but reading the count needs a call to Apple, ⚠️ not decided |
+| Does `bio` help? | Yes: every signature needs a real finger or face, so it cannot be automated. On Android the secure hardware "normally enforces" the scan, not Android itself ([source](https://developer.android.com/privacy-and-security/keystore#KeyUseAuthorizations)). iOS: Apple says only "the system" checks it ([source](https://developer.apple.com/documentation/security/protecting-keys-with-the-secure-enclave#Specify-access-control)) |
 
 ## 3. Biometric option (`bio`)
 
@@ -133,3 +152,5 @@ When the key is gone, enroll runs again silently. An expired cert is different: 
 | ⚠️ Not stated by Google or Apple | How to verify |
 |---|---|
 | Android: can a key still be created when the phone has run out of attestation keys and is offline? | Create keys repeatedly on offline Android 13 and 14 phones |
+| Android emulator: does enroll fail? | Enroll from an emulator with Google Play |
+| iOS simulator: does enroll fail? | Enroll from the simulator |
