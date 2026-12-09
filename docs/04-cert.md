@@ -1,6 +1,6 @@
 # Device certificate
 
-What the backend receives in `X-BotGuard-Cert` and verifies at step 1 of [docs/05](05-send-request.md).
+What the backend receives in `X-BotGuard-Cert` and verifies at step 1 of [docs/03](03-send-request.md).
 
 **⚠️ Open: the cert records `bio` ([README §The approach](../README.md#the-approach)), but the format below has no field for it yet.**
 

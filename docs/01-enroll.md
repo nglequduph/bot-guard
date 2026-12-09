@@ -6,7 +6,7 @@ First launch, or after key loss: the device creates its key, the hardware attest
 
 ## 1. Device key
 
-A P-256 key signs every request to a protected endpoint. It is generated inside the TEE (Android) or the Secure Enclave (iOS), and its private half `priv_dev` never leaves it; the cert carries the public half `pub_dev`.
+A P-256 key signs every request to a protected endpoint. It is generated inside the TEE (Android) or the Secure Enclave (iOS), and its private half `priv_dev` never leaves it ([Android](https://developer.android.com/privacy-and-security/keystore#ExtractionPrevention), [iOS](https://developer.apple.com/documentation/security/protecting-keys-with-the-secure-enclave#overview)); the cert carries the public half `pub_dev`. An attacker who controls the phone can still **use** the key there, not copy it ([source](https://developer.android.com/privacy-and-security/keystore#ExtractionPrevention)).
 
 | Setting | Value | Why |
 |---|---|---|
@@ -15,6 +15,23 @@ A P-256 key signs every request to a protected endpoint. It is generated inside 
 | User authentication | none | Otherwise every protected request prompts the user. None is the default: "the key is authorized to be used regardless of whether the user has been authenticated" ([source](https://developer.android.com/reference/android/security/keystore/KeyGenParameterSpec.Builder#setUserAuthenticationRequired(boolean))) |
 | Usable while locked | yes | Background renewal. Android: no [`setUnlockedDeviceRequired`](https://developer.android.com/reference/android/security/keystore/KeyGenParameterSpec.Builder#setUnlockedDeviceRequired(boolean)). iOS: `…AfterFirstUnlockThisDeviceOnly`, because the unlocked-only option is preferred "unless your app operates in the background" ([source](https://developer.apple.com/documentation/security/protecting-keys-with-the-secure-enclave#Specify-access-control)) |
 | Signature count | unlimited | Android caps it only if [`setMaxUsageCount`](https://developer.android.com/reference/android/security/keystore/KeyGenParameterSpec.Builder#setMaxUsageCount(int)) is set; we never set it |
+
+⚠️ iOS: on a phone without a Secure Enclave, whether creating the key fails or falls back to software is not stated. Check [`SecureEnclave.isAvailable`](https://developer.apple.com/documentation/cryptokit/secureenclave/isavailable) first; measure on the simulator.
+
+### `bio`
+
+Optional: every signature needs a fingerprint or face. The secure hardware checks it on Android, not the app ([source](https://developer.android.com/privacy-and-security/keystore#UserAuthentication)); on iOS Apple says only "the system" does ([source](https://developer.apple.com/documentation/security/protecting-keys-with-the-secure-enclave#Specify-access-control)).
+
+| Condition | Android | iOS |
+|---|---|---|
+| No screen lock | creation fails ([source](https://developer.android.com/reference/android/security/keystore/KeyGenParameterSpec.Builder#setUserAuthenticationRequired(boolean))) | ⚠️ not stated |
+| No fingerprint or face enrolled | creation fails ([source](https://developer.android.com/reference/android/security/keystore/KeyGenParameterSpec.Builder#setUserAuthenticationRequired(boolean))) | one must be enrolled ([source](https://developer.apple.com/documentation/security/secaccesscontrolcreateflags/biometrycurrentset)) |
+| Only a weak (Class 2) biometric | it cannot unlock the key ([source](https://source.android.com/docs/security/features/biometric/measure#biometric-classes)) | — |
+| Screen lock turned off later | key dies for good ([source](https://developer.android.com/reference/android/security/keystore/KeyGenParameterSpec.Builder#setUserAuthenticationRequired(boolean))) | ⚠️ not stated |
+| A fingerprint or face added, or all removed | key dies ([source](https://developer.android.com/privacy-and-security/keystore#UserAuthentication)) | key dies with `biometryCurrentSet` ([source](https://developer.apple.com/documentation/security/secaccesscontrolcreateflags/biometrycurrentset)) |
+| BotGuard can verify `bio` | ✅ from the attestation ([source](https://source.android.com/docs/security/features/keystore/attestation#authorizationlist-fields)) | ❌ as declared by our SDK |
+
+⚠️ Android: the attestation does not show whether the key dies when biometrics change ([schema](https://source.android.com/docs/security/features/keystore/attestation#schema)), nor is it stated what a face-only phone reports as its unlock method. Dump an attestation from a face-only phone.
 
 ## 2. Android
 
@@ -43,7 +60,7 @@ A P-256 key signs every request to a protected endpoint. It is generated inside 
         │◄── cert: sub, pub_dev, trust ──────────────│ ✅ signed with CA key
 ```
 
-**Android enroll never leaves our network** — only two calls, both to our own CA. The attestation key is already inside the TEE; Google provisions it via [RKP](https://source.android.com/docs/core/ota/modular-system/remote-key-provisioning), independently of enroll ([pool limits](01-attestation-and-key-origin.md#android-attestation-limits)).
+**Android enroll never leaves our network** — only two calls, both to our own CA. The attestation key is already inside the TEE; Google provisions it via [RKP](https://source.android.com/docs/core/ota/modular-system/remote-key-provisioning), independently of enroll. The phone refills these keys about once a day, only when online; if it runs out, key creation waits for the refill ([source](https://android.googlesource.com/platform/packages/apps/RemoteProvisioner/+/refs/heads/main/README.md)). ⚠️ What happens when it runs out while offline is not stated, nor whether Android 14+, where provisioning [moved into an updatable module](https://source.android.com/docs/core/ota/modular-system/remote-key-provisioning#motivation), behaves the same. Measure: create keys repeatedly on an offline Android 13 and 14 phone.
 
 How A3 works: the device key is generated with [`setAttestationChallenge(chal_bind)`](https://developer.android.com/reference/android/security/keystore/KeyGenParameterSpec.Builder#setAttestationChallenge(byte[])), so "the public key certificate for this key pair will contain an extension that describes the details of the key's configuration and authorizations, including the attestationChallenge value". `getCertificateChain()` returns that leaf (extension `1.3.6.1.4.1.11129.2.1.17` carries `chal_bind`, `sec`, `boot`, `locked`, `patch` — [full schema](https://source.android.com/docs/security/features/keystore/attestation#schema)) → intermediate → **Google root**. The challenge is frozen at keygen and cannot be changed afterwards.
 
@@ -68,14 +85,14 @@ The CA verifies entirely offline:
 
 | Step | How |
 |---|---|
-| Verify chain | Google root CA pinned in the binary. Pure signature math, nobody is asked |
+| Verify chain | Both of [Google's root CAs](https://developer.android.com/privacy-and-security/security-key-attestation#root_certificate) pinned in the binary. Pure signature math, nobody is asked |
 | Leaf key | P-256, sign purpose, `noAuthRequired` — read from the [AuthorizationList](https://source.android.com/docs/security/features/keystore/attestation#authorizationlist-fields) |
 | CRL | [`android.googleapis.com/attestation/status`](https://developer.android.com/privacy-and-security/security-key-attestation#certificate_status) is a static JSON file — cached locally, refreshed on a schedule. **Google being down must not block enroll** |
 | Compute `trust`, `sub` | every input is already in the chain |
 
 ### Trust level — Android only
 
-At A4 and at every renewal ([docs/04 §1](04-renew.md#1-android)) the CA reads device state from **data signed by the TEE**, not from anything the app claims. Three discrete levels rather than a 0–100 score — so a demotion can always be explained.
+At A4 and at every renewal ([docs/02 §1](02-renew.md#1-android)) the CA reads device state from **data signed by the TEE**, not from anything the app claims. Three discrete levels rather than a 0–100 score — so a demotion can always be explained.
 
 | `trust` | Condition |
 |---|---|
@@ -85,7 +102,7 @@ At A4 and at every renewal ([docs/04 §1](04-renew.md#1-android)) the CA reads d
 
 `sec` is the security level of the device key itself, because the device key is the attested key.
 
-The specific cause travels in [`reasons`](02-cert.md#reasons).
+The specific cause travels in [`reasons`](04-cert.md#reasons).
 
 Short names in this doc ↔ real names in [RootOfTrust](https://source.android.com/docs/security/features/keystore/attestation#schema):
 
@@ -113,7 +130,7 @@ The v1 defence is **CRL**, and nothing else — it only catches keys Google alre
 
 Enroll is not refused: one CRL entry is a **batch key**, and behind it sit hundreds of thousands of real devices. Blocking them all punishes users for an OEM's mistake. Demotion is enough — a leaked key only ever produces `low` certs, which any backend policy rejecting `low` ignores.
 
-The reason must be recorded, though, because the cert now contradicts itself: `boot: green`, `locked: true`, `sec: tee`, yet `trust: low`. A backend that skips `trust` and reads the raw fields would be misled. The cause travels in [`reasons`](02-cert.md#reasons).
+The reason must be recorded, though, because the cert now contradicts itself: `boot: green`, `locked: true`, `sec: tee`, yet `trust: low`. A backend that skips `trust` and reads the raw fields would be misled. The cause travels in [`reasons`](04-cert.md#reasons).
 
 ## 3. iOS
 
@@ -126,7 +143,7 @@ iOS uses two keys: Apple attests only the App Attest key, and that key signs onl
 | Created by | the Secure Enclave, P-256 | [`generateKey()`](https://developer.apple.com/documentation/devicecheck/dcappattestservice/generatekey(completionhandler:)) |
 | Signs | every protected request, and `pop` | the attestation at enroll, assertions at renew |
 | In the cert | ✅ `cnf.jwk` | ❌ |
-| Attested by Apple | ⚠️ indirectly: Apple signs that the genuine app announced `pub_dev` ([docs/01 §iOS: hardware or software](01-attestation-and-key-origin.md#ios-hardware-or-software)) | ✅ |
+| Attested by Apple | ⚠️ indirectly: Apple signs that the genuine app announced `pub_dev` (I4) | ✅ |
 
 Requests are not signed with the App Attest key: `DCAppAttestService` signs only through `generateAssertion()`, whose output the backend would have to parse and whose counter needs state there.
 
@@ -162,14 +179,15 @@ Requests are not signed with the App Attest key: `DCAppAttestService` signs only
         │◄── cert: sub, pub_dev ─────────────────────│ ✅ signed with CA key  │
 ```
 
-Source flow: [Establishing your app's integrity](https://developer.apple.com/documentation/devicecheck/establishing-your-app-s-integrity). Four differences from Android:
+Source flow: [Establishing your app's integrity](https://developer.apple.com/documentation/devicecheck/establishing-your-app-s-integrity). Five differences from Android:
 
 | | Android | iOS |
 |---|---|---|
 | Attestation hits the network | ❌ local | ✅ `attestKey()` calls Apple's server |
-| Attestations allowed | ⚠️ no quota documented ([docs/01](01-attestation-and-key-origin.md#android-attestation-limits)) | meant to run "once per user per device" ([source](https://developer.apple.com/documentation/devicecheck/preparing-to-use-the-app-attest-service#Onboard-users-gradually)); every attested key raises Apple's fraud metric ([source](https://developer.apple.com/documentation/devicecheck/assessing-fraud-risk#Interpret-the-metric)) |
-| Root/jailbreak signal | `boot` + `locked` signed by the TEE | **nothing at all** |
+| Attestations allowed | ⚠️ no quota documented | meant to run "once per user per device"; under 100 per second across all installs; roll out to at most 10 million users per day ([source](https://developer.apple.com/documentation/devicecheck/preparing-to-use-the-app-attest-service#Onboard-users-gradually)); every attested key raises Apple's fraud metric ([source](https://developer.apple.com/documentation/devicecheck/assessing-fraud-risk#Interpret-the-metric)) |
+| Root/jailbreak signal | `boot` + `locked` signed by the TEE | **nothing at all**; an attacker who modifies iOS "might bypass restrictions" ([source](https://developer.apple.com/documentation/devicecheck/assessing-fraud-risk#overview)) |
 | Stable `device_id` | SSAID, provided by the OS | IDFV + Keychain, held by the app |
+| Phone without support | no secure hardware → chain not rooted at Google ([source](https://developer.android.com/reference/android/security/keystore/KeyGenParameterSpec.Builder#setAttestationChallenge(byte[]))) → enroll fails | App Attest unavailable on Mac and in most app extensions ([source](https://developer.apple.com/documentation/devicecheck/dcappattestservice/issupported)); there the server cannot require it ([source](https://developer.apple.com/documentation/devicecheck/establishing-your-app-s-integrity#Check-for-availability)). ⚠️ Handling not specified |
 
 **iOS certs carry no `trust` and no `reasons`.** With no verified boot and no jailbreak signal there is nothing to grade, and a constant field carries no information. [Trust level](#trust-level--android-only) is an Android-only concept; on iOS the backend branches on `plat` instead.
 
@@ -229,7 +247,7 @@ The resulting lifecycle matches SSAID: survives uninstall/reinstall, changes on 
 
 ## 4. Re-enroll — key loss
 
-Different from [renew](04-renew.md): this is **key loss**, not cert expiry. The full enroll flow runs again, silently, with no error shown to the user.
+Different from [renew](02-renew.md): this is **key loss**, not cert expiry. The full enroll flow runs again, silently, with no error shown to the user.
 
 | Case | Platform | Handling |
 |---|---|---|

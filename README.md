@@ -22,12 +22,12 @@ Currently a request is trusted because it carries a JWT, and a JWT comes from a 
 
 | Step | What happens | Details |
 |---|---|---|
-| 1. Key in hardware | At first launch the phone's secure hardware — TEE on Android, Secure Enclave on iOS — creates a P-256 key. Its private half `priv_dev` can never be copied out. Optional, by the security level the app needs: the key also requires a fingerprint or face on every use (`bio`) | [docs/03 §1](docs/03-enroll.md#1-device-key) |
-| 2. Get an attestation | The device obtains a signed statement that this key belongs to the genuine app on a real device, and what state that device is in. Android: the TEE signs it **on the device**, with an attestation key Google certified in advance. iOS: the app asks **Apple's server** to sign it (`attestKey()`). The app sends it to BotGuard (CA) | [docs/03 §2](docs/03-enroll.md#2-android), [§3](docs/03-enroll.md#3-ios) |
-| 3. Verify and issue the cert | BotGuard checks the signature chain up to Google's or Apple's root, which are pinned in BotGuard, so it never calls Google or Apple. It then reads what the attestation says about the device and writes it into a cert valid for 24h, signed by BotGuard | [docs/03](docs/03-enroll.md), [docs/02](docs/02-cert.md) |
-| 4. Renew in the background | Before the cert expires the device proves itself again and gets a new cert. Android re-measures the device every time. `sub` never changes | [docs/04](docs/04-renew.md) |
-| 5. Sign sensitive requests | The app signs each request to a **protected endpoint** with `priv_dev` and sends request + signature + cert. Optional: with `bio` on, the user confirms each signature with a fingerprint or face first | [docs/05](docs/05-send-request.md) |
-| 6. Verify on the backend | The backend — server or API gateway — checks that BotGuard signed the cert, then checks the request signature with the public key inside it. BotGuard is never in the traffic path. On AWS API Gateway a Lambda authorizer does not receive the body, so the signature check runs in the backend handler | [docs/05](docs/05-send-request.md#aws-api-gateway), [docs/02](docs/02-cert.md) |
+| 1. Key in hardware | At first launch the phone's secure hardware — TEE on Android, Secure Enclave on iOS — creates a P-256 key. Its private half `priv_dev` can never be copied out. Optional, by the security level the app needs: the key also requires a fingerprint or face on every use (`bio`) | [docs/01 §1](docs/01-enroll.md#1-device-key) |
+| 2. Get an attestation | The device obtains a signed statement that this key belongs to the genuine app on a real device, and what state that device is in. Android: the TEE signs it **on the device**, with an attestation key Google certified in advance. iOS: the app asks **Apple's server** to sign it (`attestKey()`). The app sends it to BotGuard (CA) | [docs/01 §2](docs/01-enroll.md#2-android), [§3](docs/01-enroll.md#3-ios) |
+| 3. Verify and issue the cert | BotGuard checks the signature chain up to Google's or Apple's root, which are pinned in BotGuard, so it never calls Google or Apple. It then reads what the attestation says about the device and writes it into a cert valid for 24h, signed by BotGuard | [docs/01](docs/01-enroll.md), [docs/04](docs/04-cert.md) |
+| 4. Renew in the background | Before the cert expires the device proves itself again and gets a new cert. Android re-measures the device every time. `sub` never changes | [docs/02](docs/02-renew.md) |
+| 5. Sign sensitive requests | The app signs each request to a **protected endpoint** with `priv_dev` and sends request + signature + cert. Optional: with `bio` on, the user confirms each signature with a fingerprint or face first | [docs/03](docs/03-send-request.md) |
+| 6. Verify on the backend | The backend — server or API gateway — checks that BotGuard signed the cert, then checks the request signature with the public key inside it. BotGuard is never in the traffic path. On AWS API Gateway a Lambda authorizer does not receive the body, so the signature check runs in the backend handler | [docs/03](docs/03-send-request.md#aws-api-gateway), [docs/04](docs/04-cert.md) |
 
 What the attestation tells BotGuard, and where it lands in the cert:
 
@@ -57,11 +57,10 @@ The backend verifies each sensitive request and learns two things: whether the e
 
 | File | Covers |
 |---|---|
-| [docs/01-attestation-and-key-origin.md](docs/01-attestation-and-key-origin.md) | Where Android and iOS keys live, whether BotGuard can tell, attestation quotas |
-| [docs/02-cert.md](docs/02-cert.md) | The device certificate the backend verifies: fields, `sub`, `reasons` |
-| [docs/03-enroll.md](docs/03-enroll.md) | Device key settings, Android and iOS enroll, trust level, re-enroll after key loss |
-| [docs/04-renew.md](docs/04-renew.md) | Renewing the cert before it expires, Android and iOS |
-| [docs/05-send-request.md](docs/05-send-request.md) | Protected endpoints, signing a request, what the backend checks |
+| [docs/01-enroll.md](docs/01-enroll.md) | Device key settings, Android and iOS enroll, trust level, re-enroll after key loss |
+| [docs/02-renew.md](docs/02-renew.md) | Renewing the cert before it expires, Android and iOS |
+| [docs/03-send-request.md](docs/03-send-request.md) | Protected endpoints, signing a request, what the backend checks |
+| [docs/04-cert.md](docs/04-cert.md) | The device certificate the backend verifies: fields, `sub`, `reasons` |
 
 ## Glossary
 
@@ -73,12 +72,14 @@ The backend verifies each sensitive request and learns two things: whether the e
 | **Attestation** | Evidence signed by Apple/Google that a real device running the genuine app generated (Android) or announced (iOS) `pub_dev` |
 | **Assertion** | iOS. A Secure Enclave signature proving the App Attest key still exists. Unlimited calls |
 | **Freshness** | Attestation that was *just produced*, not a replayed old one — guaranteed by binding our challenge into it |
+| **TEE** | A secure area of the phone's main chip, isolated from Android. Holds the Android device key ([source](https://source.android.com/docs/security/features/trusty)) |
+| **Secure Enclave** | Apple's hardware key manager, isolated from the main processor. Holds the iOS device key ([source](https://developer.apple.com/documentation/security/protecting-keys-with-the-secure-enclave#overview)) |
 | **Device key** (`pub_dev` / `priv_dev`) | The P-256 keypair generated inside the TEE or Secure Enclave. Signs every protected request, after a fingerprint or face check when `bio` is on; `priv_dev` never leaves the hardware |
 | **Backend** | The server or API gateway that receives the app's requests and verifies the cert and the request signature |
-| **Protected endpoint** | An endpoint marked as sensitive. The backend rejects requests to it that carry no valid device signature ([docs/05](docs/05-send-request.md)) |
+| **Protected endpoint** | An endpoint marked as sensitive. The backend rejects requests to it that carry no valid device signature ([docs/03](docs/03-send-request.md)) |
 | **App Attest key** | iOS only. The key Apple attests. Signs the enroll attestation and renewal assertions, never a request |
-| **Device Certificate** | A JWS signed by our CA carrying `sub`, `pub_dev`, trust level, and expiry. "Cert" by role, not by X.509 format ([docs/02](docs/02-cert.md)) |
+| **Device Certificate** | A JWS signed by our CA carrying `sub`, `pub_dev`, trust level, and expiry. "Cert" by role, not by X.509 format ([docs/04](docs/04-cert.md)) |
 | **`sub`** | The device identity. A hash of `device_id` + `app_id`. One device, one `sub`, across every device key it generates |
-| **Trust level** | `high` / `medium` / `low`, derived from security level plus verified boot in the chain. **Android only** — the field is absent on iOS ([docs/03](docs/03-enroll.md#trust-level--android-only)) |
+| **Trust level** | `high` / `medium` / `low`, derived from security level plus verified boot in the chain. **Android only** — the field is absent on iOS ([docs/01](docs/01-enroll.md#trust-level--android-only)) |
 | **API abuse** | Calling the API with a valid login from a script instead of the genuine app on a real device |
 | **Sybil** | One person creating many identities |

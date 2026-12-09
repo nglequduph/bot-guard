@@ -34,7 +34,7 @@ The signature uses the JWS `ES256` encoding ([RFC 7518 §3.4](https://datatracke
 <method> ‖ "\n" ‖ <path + query> ‖ "\n" ‖ <ts> ‖ "\n" ‖ SHA256(body)
 ```
 
-Steps 1–4 are two ECDSA verifications and one clock comparison: no network, no DB, no state. Step 5 is business logic on [`sub`](02-cert.md#sub) — the only state anywhere in the system is the backend's own table of "which `sub` already claimed a slot".
+Steps 1–4 are two ECDSA verifications and one clock comparison: no network, no DB, no state. Step 5 is business logic on [`sub`](04-cert.md#sub) — the only state anywhere in the system is the backend's own table of "which `sub` already claimed a slot".
 
 Signing happens only on protected requests, a few per session. Neither Google nor Apple publishes how long a TEE or Secure Enclave signature takes, and at this rate it does not decide the design.
 

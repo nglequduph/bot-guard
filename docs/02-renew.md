@@ -1,10 +1,10 @@
 # Renew
 
-Cert TTL is **24 hours**; the SDK renews in the background at **6 hours** remaining. Two things never change across renewals: `sub` and `device_id`. Losing the key is not a renewal: [docs/03 §4](03-enroll.md#4-re-enroll--key-loss).
+Cert TTL is **24 hours**; the SDK renews in the background at **6 hours** remaining. Two things never change across renewals: `sub` and `device_id`. Losing the key is not a renewal: [docs/01 §4](01-enroll.md#4-re-enroll--key-loss).
 
 ## 1. Android
 
-**Enroll again with a new device key** — A3' verifies exactly as [A4 in docs/03](03-enroll.md#2-android). The challenge is frozen at keygen, so a fresh attestation, and with it a recomputed `trust`, needs a fresh key.
+**Enroll again with a new device key** — A3' verifies exactly as [A4 in docs/01](01-enroll.md#2-android). The challenge is frozen at keygen, so a fresh attestation, and with it a recomputed `trust`, needs a fresh key.
 
 ```
    Mobile App                                  BotGuard (CA)
@@ -31,7 +31,7 @@ Deleting the old key is not optional: from Android 17 an app targeting API 37+ m
 
 ## 2. iOS — re-attestation is impossible
 
-[`attestKey()`](https://developer.apple.com/documentation/devicecheck/dcappattestservice/attestkey(_:clientdatahash:completionhandler:)) is meant to run once per user per device. Renew uses [`generateAssertion()`](https://developer.apple.com/documentation/devicecheck/dcappattestservice/generateassertion(_:clientdatahash:completionhandler:)) instead: "There's no restriction on the number of assertions that you can make with a key" ([source](https://developer.apple.com/documentation/devicecheck/establishing-your-app-s-integrity#Assert-your-apps-validity-as-necessary)). ⚠️ Whether it contacts Apple is not stated ([docs/01 §iOS attestation limits](01-attestation-and-key-origin.md#ios-attestation-limits)); measure it before relying on renewal working offline.
+[`attestKey()`](https://developer.apple.com/documentation/devicecheck/dcappattestservice/attestkey(_:clientdatahash:completionhandler:)) is meant to run once per user per device. Renew uses [`generateAssertion()`](https://developer.apple.com/documentation/devicecheck/dcappattestservice/generateassertion(_:clientdatahash:completionhandler:)) instead: "There's no restriction on the number of assertions that you can make with a key" ([source](https://developer.apple.com/documentation/devicecheck/establishing-your-app-s-integrity#Assert-your-apps-validity-as-necessary)). ⚠️ Whether it contacts Apple is not stated; measure it before relying on renewal working offline.
 
 ```
    Mobile App                                  BotGuard (CA)
