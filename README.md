@@ -65,46 +65,46 @@ What the attestation tells BotGuard, and where it lands in the cert:
 | Whether the key needs a fingerprint or face on every use | ✅ `bio`, read from the attestation | ✅ `bio`, declared by our app and signed into Apple's attestation |
 | Bootloader locked, OS verified | ✅ `locked`, `boot` | ❌ Apple signs nothing about device state |
 | OS security patch level | ✅ `patch` | ❌ |
-| Device tier | ✅ `tier` + `reasons` ([Device tier](#device-tier--android-and-fallback)) | — |
+| Device tier | ✅ `tier` + `reasons` ([Device tier](#device-tier--android-and-unattested-enroll)) | — |
 | Which device ([Limits](#limits)) | ✅ `sub`, from the `device_id` declared by our app and signed into the attestation. `device_id` = the phone's Android ID for our app (SSAID) | ✅ same. `device_id` = Apple's vendor ID (IDFV), which our app keeps in the Keychain |
 
 The backend verifies each sensitive request and learns two things: whether the enrolled device really signed it, and, on Android, the device's tier. With both it decides to block the request or let it through, and it can refuse a key without `bio` where the security level demands one.
 
-## Fallback for phones that cannot attest
+## Unattested enroll
 
-For real phones that cannot attest: Huawei phones without Google Play, phones launched before Android 8.0, and our app on a Mac ([Limits](#phones-that-cannot-attest)).
+The fallback for real phones that cannot attest: Huawei phones without Google Play, phones launched before Android 8.0, and our app on a Mac ([Limits](#phones-that-cannot-attest)).
 
 ```
    Mobile App                                  BotGuard (CA)               Backend
         │                                            │                        │
-   F1   │──┐ the phone cannot attest:                │                        │
+   U1   │──┐ the phone cannot attest:                │                        │
         │◄─┘ software key, kept in device storage    │                        │
         │                                            │                        │
-   F2   │── software key, no attestation ───────────►│                        │
+   U2   │── software key, no attestation ───────────►│                        │
         │                                            │──┐ cannot check the    │
         │                                            │◄─┘ phone               │
         │◄── cert: attested: false ──────────────────│                        │
         │                                            │                        │
-   F3   │──┐ sign the request with priv_dev          │                        │
+   U3   │──┐ sign the request with priv_dev          │                        │
         │◄─┘ (fingerprint or face first if bio)      │                        │
         │── request + signature + cert ──────────────────────────────────────►│
-   F4   │                                            │                        │──┐ attested: false →
+   U4   │                                            │                        │──┐ attested: false →
         │                                            │                        │◄─┘ block, extra check, or allow
         │◄── response ────────────────────────────────────────────────────────│
 ```
 
-| | Normal | Fallback |
+| | Normal enroll | Unattested enroll |
 |---|---|---|
 | Who | phones that can attest | Huawei without Google Play, Android launched before 8.0, our app on a Mac |
 | The key | in the chip, proven by the attestation | a software key, kept in device storage |
-| The cert | `attested: true`; Android: a [tier](#device-tier--android-and-fallback) from the phone's signals | `attested: false`, `tier: none`, `reasons: ["not_attested"]` |
+| The cert | `attested: true`; Android: a [tier](#device-tier--android-and-unattested-enroll) from the phone's signals | `attested: false`, `tier: none`, `reasons: ["not_attested"]` |
 | Renew | [docs/02](docs/02-renew.md) | enroll again the same way |
-| Blocks a script on a PC | ✅ yes: a script cannot get this cert | ❌ no: a script gets the same fallback cert |
+| Blocks a script on a PC | ✅ yes: a script cannot get this cert | ❌ no: a script gets the same unattested cert |
 | The backend | trusts the signature | decides per endpoint: block, an extra check such as OTP or captcha, or allow |
 
 **A backend that accepts `attested: false` on a protected endpoint gives up the protection there.**
 
-## Device tier — Android and fallback
+## Device tier — Android and unattested enroll
 
 BotGuard places the phone in one tier at enroll and at every renewal, from what the phone's secure hardware signed, never from what the app says ([source](https://source.android.com/docs/security/features/keystore/attestation#schema)). The tiers are modelled on Google's Play Integrity labels ([source](https://developer.android.com/google/play/integrity/verdicts#device-integrity-field)):
 
@@ -113,7 +113,7 @@ BotGuard places the phone in one tier at enroll and at every renewal, from what 
 | `strong` | ✅ best: key in the chip, bootloader locked, the manufacturer's OS, security patch within 12 months | `MEETS_STRONG_INTEGRITY` |
 | `device` | the same, but the security patch is older | `MEETS_DEVICE_INTEGRITY` |
 | `basic` | key in the chip, but the bootloader is unlocked, another OS runs, or the phone does not report its boot state | `MEETS_BASIC_INTEGRITY` |
-| `none` | nothing BotGuard can rely on: the fallback, a revoked attestation key, a key in software, or an OS that failed its check | — |
+| `none` | nothing BotGuard can rely on: unattested enroll, a revoked attestation key, a key in software, or an OS that failed its check | — |
 
 Every condition that lowers the tier adds its code to `reasons`:
 
@@ -125,18 +125,18 @@ Every condition that lowers the tier adds its code to `reasons`:
 | `boot_state_unknown` | an old phone that does not report its boot state | `basic` |
 | `key_in_software` | the key is not in the chip | `none` |
 | `os_failed_check` | the OS failed its boot check | `none` |
-| `not_attested` | the [fallback](#fallback-for-phones-that-cannot-attest), Android or iOS | `none` |
+| `not_attested` | [unattested enroll](#unattested-enroll), Android or iOS | `none` |
 | `attestation_key_revoked` | the attestation key was revoked by Google as leaked ([source](https://developer.android.com/privacy-and-security/security-key-attestation#certificate_status)) | `none` |
 
 The lowest tier wins, and `reasons` lists every code that applies: `{ "tier": "basic", "reasons": ["bootloader_unlocked", "patch_old"] }`. Each backend decides which tiers it accepts, per endpoint.
 
-A phone rooted after enroll is caught at the next renewal, within 24 hours ([docs/02](docs/02-renew.md)). Normal iOS certs carry no tier: Apple signs nothing about the phone ([docs/04](docs/04-cert.md)). A fallback cert on either platform gets `tier: none`.
+A phone rooted after enroll is caught at the next renewal, within 24 hours ([docs/02](docs/02-renew.md)). Normal iOS certs carry no tier: Apple signs nothing about the phone ([docs/04](docs/04-cert.md)). An unattested cert on either platform gets `tier: none`.
 
 ## Without vs with bot-guard
 
 | | Without bot-guard | With bot-guard |
 |---|---|---|
-| Send a sensitive request from a script | possible: a login is enough | not without the device: its secure hardware must sign the request, unless the backend accepts `attested: false` ([Fallback](#fallback-for-phones-that-cannot-attest)) |
+| Send a sensitive request from a script | possible: a login is enough | not without the device: its secure hardware must sign the request, unless the backend accepts `attested: false` ([Unattested enroll](#unattested-enroll)) |
 | Run 1,000 sessions in parallel | one script on a PC | 1,000 real devices |
 | A device farm: one person running scripts on many phones | works | with `bio`: each sensitive action needs a finger or face on that phone, so the farm needs a person per action |
 | Copy the credential to another machine | possible | impossible: the key never leaves the hardware |
@@ -157,7 +157,7 @@ This has to be accepted. Binding `device_id` into the attestation only makes the
 
 ### Phones that cannot attest
 
-**Some real phones cannot produce an attestation BotGuard can check:** Huawei phones without Google Play, phones launched before Android 8.0, and our app on a Mac or in most app extensions ([docs/01 §1](docs/01-enroll.md#who-cannot-enroll)). They are handled by the [fallback](#fallback-for-phones-that-cannot-attest).
+**Some real phones cannot produce an attestation BotGuard can check:** Huawei phones without Google Play, phones launched before Android 8.0, and our app on a Mac or in most app extensions ([docs/01 §1](docs/01-enroll.md#who-cannot-enroll)). They use [unattested enroll](#unattested-enroll).
 
 ## Docs
 

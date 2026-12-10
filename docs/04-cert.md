@@ -52,7 +52,7 @@ Every other field comes from manufacturer-signed data, **except `sub`**, which d
 
 **The backend must branch on `plat`.** A policy written as `tier !== "none"` passes every iOS cert by accident, because the field is absent rather than `none`.
 
-**`attested: false` proves nothing about the phone: a script can get one.** It marks a phone that could not attest ([README §Fallback](../README.md#fallback-for-phones-that-cannot-attest)). Such a cert carries only `sub`, `pub_dev`, `tier: none` and `reasons: ["not_attested"]`, on both platforms.
+**`attested: false` proves nothing about the phone: a script can get one.** It marks a phone that could not attest ([README §Unattested enroll](../README.md#unattested-enroll)). Such a cert carries only `sub`, `pub_dev`, `tier: none` and `reasons: ["not_attested"]`, on both platforms.
 
 ## `sub`
 
@@ -77,7 +77,7 @@ Three things **change `sub`**; the last one is an operational trap:
 { "tier": "none",   "reasons": ["bootloader_unlocked", "attestation_key_revoked"] }
 ```
 
-Codes and tiers: [README §Device tier](../README.md#device-tier--android-and-fallback). Three rules for the backend parsing it:
+Codes and tiers: [README §Device tier](../README.md#device-tier--android-and-unattested-enroll). Three rules for the backend parsing it:
 
 | | |
 |---|---|
