@@ -1,6 +1,6 @@
 # Renew
 
-Cert TTL is **24 hours**; the SDK renews in the background at **6 hours** remaining. Two things never change across renewals: `sub` and `device_id`. Losing the key is not a renewal: [docs/01 §4](01-enroll.md#4-re-enroll--key-loss).
+Cert TTL is **24 hours**; the SDK renews in the background at **6 hours** remaining. Two things never change across renewals: `sub` and `device_id`. Losing the key is not a renewal: [docs/01 §4](01-enroll.md#4-re-enroll--key-loss). A phone enrolled with `attested: false` renews by enrolling again the same way, and stays `attested: false`.
 
 ## 1. Android
 

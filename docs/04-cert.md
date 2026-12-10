@@ -19,6 +19,7 @@ JWS compact, [`ES256`](https://datatracker.ietf.org/doc/html/rfc7518#section-3.4
   "cnf": { "jwk": { "kty":"EC","crv":"P-256","x":"...","y":"..." } },
 
   "plat":  "android",
+  "attested": true,
   "score": 100,
   "reasons": [],
   "sec":   "tee",
@@ -44,11 +45,14 @@ Every other field comes from manufacturer-signed data, **except `sub`**, which d
 
   "cnf": { "jwk": { "kty":"EC","crv":"P-256","x":"...","y":"..." } },
 
-  "plat": "ios"
+  "plat": "ios",
+  "attested": true
 }
 ```
 
 **The backend must branch on `plat`.** A policy written as "block if `score` < 50" passes every iOS cert by accident, because the field is absent rather than low.
+
+**`attested: false` proves nothing about the phone: a script can get one.** It marks a phone that could not attest ([README §Fallback](../README.md#fallback-for-phones-that-cannot-attest)). Such a cert carries only `sub`, `pub_dev`, `score: 0` and `reasons: ["not_attested"]`, on both platforms.
 
 ## `sub`
 
@@ -73,7 +77,7 @@ Three things **change `sub`**; the last one is an operational trap:
 { "score": 0,   "reasons": ["bootloader_unlocked", "attestation_key_revoked"] }
 ```
 
-Codes and deductions: [README §Device score](../README.md#device-score--android-only). Three rules for the backend parsing it:
+Codes and deductions: [README §Device score](../README.md#device-score--android-and-fallback). Three rules for the backend parsing it:
 
 | | |
 |---|---|
