@@ -62,8 +62,7 @@ What the attestation tells BotGuard, and where it lands in the cert:
 | | Android | iOS |
 |---|---|---|
 | The genuine app created the key | ✅ package + signing-cert digest, checked at enroll | ✅ App ID (`rpIdHash`), checked at enroll |
-| Where the key lives | ✅ `sec`: TEE or StrongBox | ⚠️ not attested; rests on our SDK's code |
-| Whether the key needs a fingerprint or face on every use | ✅ `bio`, read from the attestation | ⚠️ `bio` as declared by our SDK; not attested |
+| Whether the key needs a fingerprint or face on every use | ✅ `bio`, read from the attestation | ✅ `bio`, declared by our app and signed into Apple's attestation |
 | Bootloader locked, OS verified | ✅ `locked`, `boot` | ❌ Apple signs nothing about device state |
 | OS security patch level | ✅ `patch` | ❌ |
 | Overall grade | ✅ `trust` + `reasons` | — |

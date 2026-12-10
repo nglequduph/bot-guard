@@ -23,7 +23,7 @@ Once per app install: the phone creates a key in its secure hardware, Google or 
         │                                            │──┐ verify chain to Google root — offline
         │                                            │  │ chal_bind matches?
         │                                            │  │ package + digest correct?
-        │                                            │  │ leaf key: P-256, sign-only, no user auth?
+        │                                            │  │ leaf key: P-256, sign-only; read bio
         │                                            │  │ CRL — read local cache
         │                                            │  │ trust
         │                                            │◄─┘ sub = H(device_id…)
@@ -44,7 +44,8 @@ Once per app install: the phone creates a key in its secure hardware, Google or 
    I2   │──┐ Secure Enclave generates the device     │                        │
         │  │ key (P-256) → pub_dev                   │                        │
         │  │ device_id = IDFV, kept in Keychain      │                        │
-        │◄─┘ chal_bind = H(nonce‖device_id‖pub_dev)  │                        │
+        │  │ chal_bind = H(nonce‖device_id‖          │                        │
+        │◄─┘               pub_dev‖bio)              │                        │
         │                                            │                        │
    I3   │──┐ generateKey() → keyId                   │                        │
         │◄─┘ App Attest key, separate from priv_dev  │                        │
@@ -59,7 +60,6 @@ Once per app install: the phone creates a key in its secure hardware, Google or 
         │                                            │  │ SHA256(pub)==keyId? │
         │                                            │  │ rpIdHash == App ID? │
         │                                            │  │ counter == 0?       │
-        │                                            │  │ pop valid?          │
         │                                            │◄─┘ sub = H(device_id…) │
         │                                            │                        │
         │◄── cert: sub, pub_dev ─────────────────────│ ✅ signed with CA key  │
@@ -91,7 +91,7 @@ Once per app install: the phone creates a key in its secure hardware, Google or 
 | Where it is stored | the [TEE](../README.md#glossary): a secure area of the main chip, isolated from Android | the [Secure Enclave](../README.md#glossary): a secure processor, separate from the main one |
 | Can it be copied off the phone | ❌ never, even if Android itself is taken over ([source](https://developer.android.com/privacy-and-security/keystore#ExtractionPrevention)) | ❌ never ([source](https://developer.apple.com/documentation/security/protecting-keys-with-the-secure-enclave#overview)) |
 | Proof that our genuine app made it | ✅ signed by Google ([source](https://source.android.com/docs/security/features/keystore/attestation#schema)) | ✅ signed by Apple ([source](https://developer.apple.com/documentation/devicecheck/establishing-your-app-s-integrity#Certify-the-key-pairs-as-valid)) |
-| Proof that it is in hardware | ✅ signed by Google ([source](https://developer.android.com/privacy-and-security/security-key-attestation#root_certificate)) | ⚠️ indirect: Apple confirms only our app; that the key is in hardware is our app's own claim |
+| Every signature is made inside the chip | ✅ the app hands the data to the OS; the chip signs and returns only the signature ([source](https://developer.android.com/privacy-and-security/keystore#ExtractionPrevention)) | ✅ same ([source](https://developer.apple.com/documentation/security/protecting-keys-with-the-secure-enclave#overview)) |
 
 **Someone who controls the phone can still use the key on it, but cannot copy it to a PC or a server: every scripted session needs a real phone** ([source](https://developer.android.com/privacy-and-security/keystore#ExtractionPrevention)).
 
@@ -118,9 +118,8 @@ Each app chooses, by how much security it needs.
 | Phone with no screen lock | ✅ works | ❌ key cannot be created, and dies if the lock is turned off later ([source](https://developer.android.com/reference/android/security/keystore/KeyGenParameterSpec.Builder#setUserAuthenticationRequired(boolean))). iOS ⚠️ not stated |
 | Phone with only a weak face unlock (Android Class 2) | ✅ works | ❌ it cannot unlock the key ([source](https://source.android.com/docs/security/features/biometric/measure#biometric-classes)) |
 | A fingerprint or face added or removed | nothing happens | the key dies → enroll again ([Android](https://developer.android.com/privacy-and-security/keystore#UserAuthentication), [iOS](https://developer.apple.com/documentation/security/secaccesscontrolcreateflags/biometrycurrentset)) |
-| BotGuard can check the choice | — | Android ✅ from the attestation ([source](https://source.android.com/docs/security/features/keystore/attestation#authorizationlist-fields)). iOS ❌ only our app says so |
-| Android enroll check | ✅ | ⚠️ not decided: A4 checks for a key with no user auth, which a `bio` key is not |
-| Background renewal | ✅ | iOS ✅. Android ⚠️ not decided: a new `bio` key cannot sign without the user |
+| How BotGuard knows | — | Android: the chip writes it into the attestation ([source](https://source.android.com/docs/security/features/keystore/attestation#authorizationlist-fields)). iOS: our app declares it, and Apple's attestation carries that declaration (I2) |
+| Enroll and renew, in the background too | no scan | no scan: neither signs with the device key |
 
 ⚠️ Not decided: what the app does when `bio` is required but the phone cannot do it — refuse, or fall back to `bio` off.
 
@@ -154,3 +153,4 @@ When the key is gone, enroll runs again silently. An expired cert is different: 
 | Android: can a key still be created when the phone has run out of attestation keys and is offline? | Create keys repeatedly on offline Android 13 and 14 phones |
 | Android emulator: does enroll fail? | Enroll from an emulator with Google Play |
 | iOS simulator: does enroll fail? | Enroll from the simulator |
+| iOS: creating a `bio` key must not show a Face ID or Touch ID prompt. Does it? | Create one on an iPhone |
