@@ -20,6 +20,34 @@ Currently a request is trusted because it carries a JWT, and a JWT comes from a 
 
 **A sensitive request is trusted only if it is signed by a key locked in the device's secure hardware, and an attestation proves that key belongs to the genuine app on a real device.**
 
+```
+   Mobile App                                  BotGuard (CA)               Backend               Apple (iOS)
+        │                                            │                        │                        │
+   1    │──┐ secure hardware creates the key;        │                        │                        │
+        │◄─┘ priv_dev never leaves it                │                        │                        │
+        │                                            │                        │                        │
+   2    │──┐ Android: the phone's secure hardware    │                        │                        │
+        │◄─┘ signs the attestation, no network       │                        │                        │
+        │── iOS: ask Apple to sign the attestation ───────────────────────────────────────────────────►│
+        │◄── attestation signed by Apple ──────────────────────────────────────────────────────────────│
+        │                                            │                        │                        │
+   3    │── key + attestation ──────────────────────►│                        │                        │
+        │                                            │──┐ check Google's or   │                        │
+        │                                            │◄─┘ Apple's signature   │                        │
+        │◄── cert, valid 24h ────────────────────────│                        │                        │
+        │                                            │                        │                        │
+   4    │── cert about to expire: renew ────────────►│                        │                        │
+        │◄── new cert ───────────────────────────────│                        │                        │
+        │                                            │                        │                        │
+   5    │──┐ sign the request with priv_dev          │                        │                        │
+        │◄─┘ (fingerprint or face first if bio)      │                        │                        │
+        │── request + signature + cert ──────────────────────────────────────►│                        │
+   6    │                                            │                        │──┐ check the cert and  │
+        │                                            │                        │  │ the signature,      │
+        │                                            │                        │◄─┘ no call to BotGuard │
+        │◄── allowed or blocked ──────────────────────────────────────────────│                        │
+```
+
 | Step | What happens | Details |
 |---|---|---|
 | 1. Key in hardware | At first launch the phone's secure hardware — TEE on Android, Secure Enclave on iOS — creates a P-256 key. Its private half `priv_dev` can never be copied out. Optional, by the security level the app needs: the key also requires a fingerprint or face on every use (`bio`) | [docs/01 §2](docs/01-enroll.md#2-device-key) |
