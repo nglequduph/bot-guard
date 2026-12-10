@@ -65,10 +65,10 @@ What the attestation tells BotGuard, and where it lands in the cert:
 | Whether the key needs a fingerprint or face on every use | ✅ `bio`, read from the attestation | ✅ `bio`, declared by our app and signed into Apple's attestation |
 | Bootloader locked, OS verified | ✅ `locked`, `boot` | ❌ Apple signs nothing about device state |
 | OS security patch level | ✅ `patch` | ❌ |
-| Device score | ✅ `score` + `reasons` ([Device score](#device-score--android-and-fallback)) | — |
+| Device tier | ✅ `tier` + `reasons` ([Device tier](#device-tier--android-and-fallback)) | — |
 | Which device ([Limits](#limits)) | ✅ `sub`, from the `device_id` declared by our app and signed into the attestation. `device_id` = the phone's Android ID for our app (SSAID) | ✅ same. `device_id` = Apple's vendor ID (IDFV), which our app keeps in the Keychain |
 
-The backend verifies each sensitive request and learns two things: whether the enrolled device really signed it, and, on Android, the device's score. With both it decides to block the request or let it through, and it can refuse a key without `bio` where the security level demands one.
+The backend verifies each sensitive request and learns two things: whether the enrolled device really signed it, and, on Android, the device's tier. With both it decides to block the request or let it through, and it can refuse a key without `bio` where the security level demands one.
 
 ## Fallback for phones that cannot attest
 
@@ -97,33 +97,40 @@ For real phones that cannot attest: Huawei phones without Google Play, phones la
 |---|---|---|
 | Who | phones that can attest | Huawei without Google Play, Android launched before 8.0, our app on a Mac |
 | The key | in the chip, proven by the attestation | a software key, kept in device storage |
-| The cert | `attested: true`; Android: [score](#device-score--android-and-fallback) from the phone's signals | `attested: false`, `score: 0`, `reasons: ["not_attested"]` |
+| The cert | `attested: true`; Android: a [tier](#device-tier--android-and-fallback) from the phone's signals | `attested: false`, `tier: none`, `reasons: ["not_attested"]` |
 | Renew | [docs/02](docs/02-renew.md) | enroll again the same way |
 | Blocks a script on a PC | ✅ yes: a script cannot get this cert | ❌ no: a script gets the same fallback cert |
 | The backend | trusts the signature | decides per endpoint: block, an extra check such as OTP or captcha, or allow |
 
 **A backend that accepts `attested: false` on a protected endpoint gives up the protection there.**
 
-## Device score — Android and fallback
+## Device tier — Android and fallback
 
-BotGuard scores the phone at enroll and at every renewal, from what the phone's secure hardware signed, never from what the app says ([source](https://source.android.com/docs/security/features/keystore/attestation#schema)). It starts at 100 and deducts:
+BotGuard places the phone in one tier at enroll and at every renewal, from what the phone's secure hardware signed, never from what the app says ([source](https://source.android.com/docs/security/features/keystore/attestation#schema)). The tiers are modelled on Google's Play Integrity labels ([source](https://developer.android.com/google/play/integrity/verdicts#device-integrity-field)):
 
-| Signal | Value | Deduct | Reason code |
-|---|---|---|---|
-| Where the key lives | ✅ best: TEE or StrongBox | 0 | — |
-| | software | −60 | `key_in_software` |
-| Boot | ✅ best: the manufacturer's OS, bootloader locked | 0 | — |
-| | OS signed by someone else, such as a custom ROM ([source](https://source.android.com/docs/security/features/verifiedboot)) | −20 | `os_not_official` |
-| | bootloader unlocked | −50 | `bootloader_unlocked` |
-| | OS failed its check | −80 | `os_failed_check` |
-| | an old phone that does not report it | −10 | `boot_state_unknown` |
-| Security patch | older than 12 months | −10 | `patch_old` |
-| Attestation | none BotGuard can check: the [fallback](#fallback-for-phones-that-cannot-attest), Android or iOS | score = 0 | `not_attested` |
-| Attestation key | revoked by Google as leaked ([source](https://developer.android.com/privacy-and-security/security-key-attestation#certificate_status)) | score = 0 | `attestation_key_revoked` |
+| Tier | The phone | Modelled on |
+|---|---|---|
+| `strong` | ✅ best: key in the chip, bootloader locked, the manufacturer's OS, security patch within 12 months | `MEETS_STRONG_INTEGRITY` |
+| `device` | the same, but the security patch is older | `MEETS_DEVICE_INTEGRITY` |
+| `basic` | key in the chip, but the bootloader is unlocked, another OS runs, or the phone does not report its boot state | `MEETS_BASIC_INTEGRITY` |
+| `none` | nothing BotGuard can rely on: the fallback, a revoked attestation key, a key in software, or an OS that failed its check | — |
 
-The score never goes below 0. Every deduction adds its code to `reasons`, so a score is always explained: `{ "score": 40, "reasons": ["bootloader_unlocked", "patch_old"] }`. The deductions are our choice, not Google's; each backend sets its own threshold.
+Every condition that lowers the tier adds its code to `reasons`:
 
-A phone rooted after enroll is caught at the next renewal, within 24 hours ([docs/02](docs/02-renew.md)). Normal iOS certs carry no score: Apple signs nothing about the phone ([docs/04](docs/04-cert.md)). A fallback cert on either platform gets `score: 0`.
+| Reason code | Condition | Lowers the tier to |
+|---|---|---|
+| `patch_old` | security patch older than 12 months | `device` |
+| `os_not_official` | another OS, bootloader locked again with the user's own key ([source](https://source.android.com/docs/security/features/verifiedboot/boot-flow#locked-devices-with-custom-root-of-trust)) | `basic` |
+| `bootloader_unlocked` | bootloader unlocked ([source](https://source.android.com/docs/security/features/verifiedboot/boot-flow#unlocked-devices)) | `basic` |
+| `boot_state_unknown` | an old phone that does not report its boot state | `basic` |
+| `key_in_software` | the key is not in the chip | `none` |
+| `os_failed_check` | the OS failed its boot check | `none` |
+| `not_attested` | the [fallback](#fallback-for-phones-that-cannot-attest), Android or iOS | `none` |
+| `attestation_key_revoked` | the attestation key was revoked by Google as leaked ([source](https://developer.android.com/privacy-and-security/security-key-attestation#certificate_status)) | `none` |
+
+The lowest tier wins, and `reasons` lists every code that applies: `{ "tier": "basic", "reasons": ["bootloader_unlocked", "patch_old"] }`. Each backend decides which tiers it accepts, per endpoint.
+
+A phone rooted after enroll is caught at the next renewal, within 24 hours ([docs/02](docs/02-renew.md)). Normal iOS certs carry no tier: Apple signs nothing about the phone ([docs/04](docs/04-cert.md)). A fallback cert on either platform gets `tier: none`.
 
 ## Without vs with bot-guard
 
@@ -133,7 +140,7 @@ A phone rooted after enroll is caught at the next renewal, within 24 hours ([doc
 | Run 1,000 sessions in parallel | one script on a PC | 1,000 real devices |
 | A device farm: one person running scripts on many phones | works | with `bio`: each sensitive action needs a finger or face on that phone, so the farm needs a person per action |
 | Copy the credential to another machine | possible | impossible: the key never leaves the hardware |
-| What the backend knows about the device | nothing | which device (`sub`); on Android also its `score` |
+| What the backend knows about the device | nothing | which device (`sub`); on Android also its `tier` |
 
 ## Limits
 

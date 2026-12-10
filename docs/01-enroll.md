@@ -26,10 +26,10 @@ Once per app install: the phone creates a key in its secure hardware, Google or 
         │                                            │  │ package + digest correct?
         │                                            │  │ leaf key: P-256, sign-only; read bio
         │                                            │  │ CRL — read local cache
-        │                                            │  │ score + reasons
+        │                                            │  │ tier + reasons
         │                                            │◄─┘ sub = H(device_id…)
         │                                            │
-        │◄── cert: sub, pub_dev, score ──────────────│ ✅ signed with CA key
+        │◄── cert: sub, pub_dev, tier ───────────────│ ✅ signed with CA key
 ```
 
 **Enroll never leaves our network.** The key that signs the attestation was put in the phone by Google beforehand; the phone refills it about once a day when online ([source](https://android.googlesource.com/platform/packages/apps/RemoteProvisioner/+/refs/heads/main/README.md)).
@@ -74,16 +74,16 @@ Once per app install: the phone creates a key in its secure hardware, Google or 
 |---|---|---|
 | Who signs the attestation | the phone's TEE, with a key Google put there | Apple's server |
 | Enroll limit | ⚠️ none documented | under 100 per second across all users; at most 10 million new users per day ([source](https://developer.apple.com/documentation/devicecheck/preparing-to-use-the-app-attest-service#Onboard-users-gradually)) |
-| Detects a rooted or jailbroken phone | ✅ ([README §Device score](../README.md#device-score--android-and-fallback)) | ❌ Apple says nothing about the phone ([source](https://developer.apple.com/documentation/devicecheck/assessing-fraud-risk#overview)) |
+| Detects a rooted or jailbroken phone | ✅ ([README §Device tier](../README.md#device-tier--android-and-fallback)) | ❌ Apple says nothing about the phone ([source](https://developer.apple.com/documentation/devicecheck/assessing-fraud-risk#overview)) |
 
 ### Who cannot enroll
 
 | Case | Android | iOS |
 |---|---|---|
 | A real phone that cannot do it | phones launched before Android 8.0, or without Google Play, such as most Huawei phones: their attestation is not signed by Google ([source](https://developer.android.com/privacy-and-security/security-key-attestation#root_certificate)) | the app running on a Mac, and most app extensions ([source](https://developer.apple.com/documentation/devicecheck/dcappattestservice/issupported)); iOS older than 14 ([source](https://developer.apple.com/documentation/devicecheck/dcappattestservice)) |
-| → what we do | the [fallback](#fallback): enroll again with a software key kept in device storage; the cert says `attested: false`, `score: 0`, `reasons: ["not_attested"]`. The backend decides ([README §Fallback](../README.md#fallback-for-phones-that-cannot-attest)) | same, skipping I3–I4. Apple says to "gracefully bypass the service" ([source](https://developer.apple.com/documentation/devicecheck/establishing-your-app-s-integrity#Check-for-availability)) |
+| → what we do | the [fallback](#fallback): enroll again with a software key kept in device storage; the cert says `attested: false`, `tier: none`, `reasons: ["not_attested"]`. The backend decides ([README §Fallback](../README.md#fallback-for-phones-that-cannot-attest)) | same, skipping I3–I4. Apple says to "gracefully bypass the service" ([source](https://developer.apple.com/documentation/devicecheck/establishing-your-app-s-integrity#Check-for-availability)) |
 | Emulator, PC, script | ⚠️ gets only an `attested: false` cert: no attestation signed by Google ([source](https://developer.android.com/privacy-and-security/security-key-attestation#root_certificate)) | ⚠️ same: Apple signs only on Apple hardware ([source](https://developer.apple.com/documentation/devicecheck/establishing-your-app-s-integrity#Certify-the-key-pairs-as-valid)) |
-| Not a real phone, but passes anyway | only with a leaked attestation key. Google revokes it, usually "within several days" ([source](https://developer.android.com/privacy-and-security/security-key-attestation#qualifier)); BotGuard then sets its score to 0 ([README §Device score](../README.md#device-score--android-and-fallback)). Keys Google delivers over the air cannot leak this way ([source](https://developer.android.com/privacy-and-security/security-key-attestation#qualifier)) | a modified iOS "might bypass restrictions" ([source](https://developer.apple.com/documentation/devicecheck/assessing-fraud-risk#overview)). Sign: one phone producing many keys. Apple counts them, but BotGuard must call Apple to read the count ([source](https://developer.apple.com/documentation/devicecheck/assessing-fraud-risk#Interpret-the-metric)). ⚠️ Not decided whether to use it |
+| Not a real phone, but passes anyway | only with a leaked attestation key. Google revokes it, usually "within several days" ([source](https://developer.android.com/privacy-and-security/security-key-attestation#qualifier)); BotGuard then puts it in tier `none` ([README §Device tier](../README.md#device-tier--android-and-fallback)). Keys Google delivers over the air cannot leak this way ([source](https://developer.android.com/privacy-and-security/security-key-attestation#qualifier)) | a modified iOS "might bypass restrictions" ([source](https://developer.apple.com/documentation/devicecheck/assessing-fraud-risk#overview)). Sign: one phone producing many keys. Apple counts them, but BotGuard must call Apple to read the count ([source](https://developer.apple.com/documentation/devicecheck/assessing-fraud-risk#Interpret-the-metric)). ⚠️ Not decided whether to use it |
 
 ### Fallback
 
@@ -102,7 +102,7 @@ For a phone that cannot attest: the same steps as A1–A4 or I1–I5, minus anyt
    F3   │── enroll: nonce, device_id, pub_dev, bio ─►│
         │                                            │──┐ nonce valid and unused?
         │                                            │  │ no attestation → attested: false,
-        │                                            │  │ score 0, not_attested
+        │                                            │  │ tier none, not_attested
         │                                            │◄─┘ sub = H(device_id…)
         │                                            │
         │◄── cert: sub, pub_dev, attested: false ────│ ✅ signed with CA key
@@ -129,7 +129,7 @@ Nothing in F3 is signed by Google or Apple, so BotGuard can check only that the 
 | Can their own app ask the phone to sign with our app's key? | No. Each app's keys are usable only by that app ([Android](https://developer.android.com/privacy-and-security/keystore#WhichShouldIUse), [iOS](https://developer.apple.com/documentation/security/sharing-access-to-keychain-items-among-a-collection-of-apps#overview)) |
 | What if they root or jailbreak the phone, or inject code into our app? | Then the phone signs for them. Google: "the attacker might be able to use the app's keys but can't extract their key material" ([source](https://developer.android.com/privacy-and-security/keystore#ExtractionPrevention)). Apple warns of "a single compromised device to serve assertions to many subscribers" ([source](https://developer.apple.com/documentation/devicecheck/assessing-fraud-risk#overview)) |
 | So what do they gain? | One real phone per identity, signing one request at a time. Every request carries that phone's `sub`, so the backend can limit each `sub` ([docs/03](03-send-request.md)) |
-| Do we detect the rooted or jailbroken phone? | Android: an unlocked bootloader costs 50 points ([README §Device score](../README.md#device-score--android-and-fallback)). ⚠️ Rooted without unlocking the bootloader: no source says the attestation shows it. iOS: no signal. Apple counts keys per phone, but reading the count needs a call to Apple, ⚠️ not decided |
+| Do we detect the rooted or jailbroken phone? | Android: an unlocked bootloader drops it to tier `basic` ([README §Device tier](../README.md#device-tier--android-and-fallback)). ⚠️ Rooted without unlocking the bootloader: no source says the attestation shows it. iOS: no signal. Apple counts keys per phone, but reading the count needs a call to Apple, ⚠️ not decided |
 | Does `bio` help? | Yes: every signature needs a real finger or face, so it cannot be automated. On Android the secure hardware "normally enforces" the scan, not Android itself ([source](https://developer.android.com/privacy-and-security/keystore#KeyUseAuthorizations)). iOS: Apple says only "the system" checks it ([source](https://developer.apple.com/documentation/security/protecting-keys-with-the-secure-enclave#Specify-access-control)) |
 
 ## 3. Biometric option (`bio`)
