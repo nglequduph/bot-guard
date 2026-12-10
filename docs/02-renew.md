@@ -1,10 +1,10 @@
 # Renew
 
-Cert TTL is **24 hours**; the SDK renews in the background at **6 hours** remaining. Two things never change across renewals: `sub` and `device_id`. Losing the key is not a renewal: [docs/01 §5](01-enroll.md#5-re-enroll--key-loss).
+Cert TTL is **24 hours**; the SDK renews in the background at **6 hours** remaining. Two things never change across renewals: `sub` and `device_id`. Losing the key is not a renewal: [docs/01 §4](01-enroll.md#4-re-enroll--key-loss).
 
 ## 1. Android
 
-**Enroll again with a new device key** — A3' verifies exactly as [A4 in docs/01](01-enroll.md#android). The challenge is frozen at keygen, so a fresh attestation, and with it a recomputed `trust`, needs a fresh key.
+**Enroll again with a new device key** — A3' verifies exactly as [A4 in docs/01](01-enroll.md#android). The challenge is frozen at keygen, so a fresh attestation, and with it a recomputed `score`, needs a fresh key.
 
 ```
    Mobile App                                  BotGuard (CA)
@@ -18,7 +18,7 @@ Cert TTL is **24 hours**; the SDK renews in the background at **6 hours** remain
    A3'  │── renew ──────────────────────────────────►│
         │                                            │──┐ verify exactly as A4
         │                                            │  │ device_id belongs to the enrolled device?
-        │                                            │◄─┘ trust RECOMPUTED
+        │                                            │◄─┘ score RECOMPUTED
         │◄── new cert: same sub, NEW pub_dev ────────│
         │                                            │
    A4'  │──┐ sign with the new key from now on       │
@@ -66,7 +66,7 @@ An assertion buys two things, and notably not a third:
 |---|---|---|
 | The App Attest key is still on this device | ✅ | The renewing app is the instance Apple attested at enroll |
 | The sign counter keeps climbing | ✅ | The CA keeps state per `keyId`. Cheap — it already has a DB |
-| Fresh device-health signal | ❌ | Apple signs nothing about the device. There is nothing to grade, hence no `trust` on iOS |
+| Fresh device-health signal | ❌ | Apple signs nothing about the device. There is nothing to score, hence no `score` on iOS |
 
 **Freshness cannot be bought by periodically attesting a new key.** `generateKey()` can be called repeatedly, but Apple rate-limits `attestKey()` and counts attested keys as a fraud signal. Dead end, do not revisit.
 
@@ -78,5 +78,5 @@ An assertion buys two things, and notably not a third:
 | Device key after renewal | new | same |
 | Calls Apple/Google | ❌ fully local | ⚠️ not stated |
 | Quota | ⚠️ none documented | none: "no restriction on the number of assertions" |
-| `trust` recomputed | ✅ | — no `trust` field |
+| `score` recomputed | ✅ | — no `score` field |
 | Catches mid-life rooting | ✅ within 24h | ❌ never |

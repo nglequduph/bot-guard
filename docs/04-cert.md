@@ -19,8 +19,8 @@ JWS compact, [`ES256`](https://datatracker.ietf.org/doc/html/rfc7518#section-3.4
   "cnf": { "jwk": { "kty":"EC","crv":"P-256","x":"...","y":"..." } },
 
   "plat":  "android",
-  "trust": "high",
-  "reasons": ["ok"],
+  "score": 100,
+  "reasons": [],
   "sec":   "tee",
   "boot":  "green",
   "locked": true,
@@ -32,7 +32,7 @@ JWS compact, [`ES256`](https://datatracker.ietf.org/doc/html/rfc7518#section-3.4
 
 Every other field comes from manufacturer-signed data, **except `sub`**, which derives from the app-declared `device_id`.
 
-`plat: ios` is markedly poorer. Apple signs no device information at all and does not attest where `pub_dev` lives, so the iOS cert drops `trust`, `reasons`, `sec`, `boot`, `locked`, and `patch` entirely:
+`plat: ios` is markedly poorer. Apple signs no device information at all and does not attest where `pub_dev` lives, so the iOS cert drops `score`, `reasons`, `sec`, `boot`, `locked`, and `patch` entirely:
 
 ```json
 {
@@ -48,7 +48,7 @@ Every other field comes from manufacturer-signed data, **except `sub`**, which d
 }
 ```
 
-**The backend must branch on `plat`.** A policy written as `trust !== "low"` passes every iOS cert by accident, because the field is absent rather than low.
+**The backend must branch on `plat`.** A policy written as "block if `score` < 50" passes every iOS cert by accident, because the field is absent rather than low.
 
 ## `sub`
 
@@ -66,17 +66,17 @@ Three things **change `sub`**; the last one is an operational trap:
 
 ## `reasons`
 
-`trust` states the **level**; `reasons` states **why**. Always present, always an array — a device can fail several ways at once.
+`score` states **how far** the phone is trusted; `reasons` lists **every deduction** behind it. Always present, always an array, empty when nothing was deducted — a device can fail several ways at once.
 
 ```json
-{ "trust": "high",   "reasons": ["ok"] }
-{ "trust": "low",    "reasons": ["bootloader_unlocked", "key_revoked"] }
+{ "score": 100, "reasons": [] }
+{ "score": 0,   "reasons": ["bootloader_unlocked", "attestation_key_revoked"] }
 ```
 
-The full code list is settled in the implementation, not here. Three rules for the backend parsing it:
+Codes and deductions: [README §Device score](../README.md#device-score--android-only). Three rules for the backend parsing it:
 
 | | |
 |---|---|
 | Codes are a **stable enum** | snake_case, append-only, an existing code never changes meaning |
 | An unknown code is **adverse** | Never ignore it. A new code is always a newly detected bad signal |
-| `trust` summarises `reasons` | A backend that wants to decide for itself can read `reasons` and ignore `trust` |
+| `score` is computed from `reasons` | A backend that wants to decide for itself can read `reasons` and ignore `score` |

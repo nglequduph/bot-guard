@@ -65,10 +65,30 @@ What the attestation tells BotGuard, and where it lands in the cert:
 | Whether the key needs a fingerprint or face on every use | ✅ `bio`, read from the attestation | ✅ `bio`, declared by our app and signed into Apple's attestation |
 | Bootloader locked, OS verified | ✅ `locked`, `boot` | ❌ Apple signs nothing about device state |
 | OS security patch level | ✅ `patch` | ❌ |
-| Overall grade | ✅ `trust` + `reasons` | — |
-| Which device | ⚠️ not from the hardware: `sub` derives from `device_id` (SSAID) that the app declares; the attestation proves only that the genuine app on this device declared it | ⚠️ same: `device_id` is the IDFV the app keeps in the Keychain |
+| Device score | ✅ `score` + `reasons` ([Device score](#device-score--android-only)) | — |
+| Which device ([Limits](#limits)) | ✅ `sub`, from the `device_id` declared by our app and signed into the attestation. `device_id` = the phone's Android ID for our app (SSAID) | ✅ same. `device_id` = Apple's vendor ID (IDFV), which our app keeps in the Keychain |
 
-The backend verifies each sensitive request and learns two things: whether the enrolled device really signed it, and how far that device can be trusted. With both it decides to block the request or let it through, and it can refuse a key without `bio` where the security level demands one.
+The backend verifies each sensitive request and learns two things: whether the enrolled device really signed it, and, on Android, the device's score. With both it decides to block the request or let it through, and it can refuse a key without `bio` where the security level demands one.
+
+## Device score — Android only
+
+BotGuard scores the phone at enroll and at every renewal, from what the phone's secure hardware signed, never from what the app says ([source](https://source.android.com/docs/security/features/keystore/attestation#schema)). It starts at 100 and deducts:
+
+| Signal | Value | Deduct | Reason code |
+|---|---|---|---|
+| Where the key lives | TEE or StrongBox | 0 | — |
+| | software | −60 | `key_in_software` |
+| Boot | the manufacturer's OS, bootloader locked | 0 | — |
+| | OS signed by someone else, such as a custom ROM ([source](https://source.android.com/docs/security/features/verifiedboot)) | −20 | `os_not_official` |
+| | bootloader unlocked | −50 | `bootloader_unlocked` |
+| | OS failed its check | −80 | `os_failed_check` |
+| | an old phone that does not report it | −10 | `boot_state_unknown` |
+| Security patch | older than 12 months | −10 | `patch_old` |
+| Attestation key | revoked by Google as leaked ([source](https://developer.android.com/privacy-and-security/security-key-attestation#certificate_status)) | score = 0 | `attestation_key_revoked` |
+
+The score never goes below 0. Every deduction adds its code to `reasons`, so a score is always explained: `{ "score": 40, "reasons": ["bootloader_unlocked", "patch_old"] }`. The deductions are our choice, not Google's; each backend sets its own threshold.
+
+A phone rooted after enroll is caught at the next renewal, within 24 hours ([docs/02](docs/02-renew.md)). iOS certs carry no score: Apple signs nothing about the phone ([docs/04](docs/04-cert.md)).
 
 ## Without vs with bot-guard
 
@@ -78,13 +98,24 @@ The backend verifies each sensitive request and learns two things: whether the e
 | Run 1,000 sessions in parallel | one script on a PC | 1,000 real devices |
 | A device farm: one person running scripts on many phones | works | with `bio`: each sensitive action needs a finger or face on that phone, so the farm needs a person per action |
 | Copy the credential to another machine | possible | impossible: the key never leaves the hardware |
-| What the backend knows about the device | nothing | which device (`sub`); on Android also its `trust` |
+| What the backend knows about the device | nothing | which device (`sub`); on Android also its `score` |
+
+## Limits
+
+**BotGuard cannot identify the physical phone.** It knows a phone only by `device_id`, which our app reads from the OS and declares at enroll. The attestation proves that the genuine app on a real phone made that declaration; it does not tie `device_id` to the hardware.
+
+| | Android | iOS |
+|---|---|---|
+| `device_id` | the Android ID (SSAID), "unique to each combination of app-signing key, user, and device" ([source](https://developer.android.com/reference/android/provider/Settings.Secure#ANDROID_ID)) | the vendor ID (IDFV), kept by our app in the Keychain. Not a hardware ID: it changes when all our apps are deleted and reinstalled ([source](https://developer.apple.com/documentation/uikit/uidevice/identifierforvendor)) |
+| A hardware ID instead | ❌ IMEI and serial number need a permission that "Third-party apps installed from the Google Play Store cannot declare" ([source](https://developer.android.com/about/versions/10/privacy/changes#non-resettable-device-ids)) | ⚠️ no Apple API for one is documented |
+
+This has to be accepted. Binding `device_id` into the attestation only makes the app's declaration more trustworthy. When `device_id`, and so `sub`, changes: [docs/04 §`sub`](docs/04-cert.md#sub).
 
 ## Docs
 
 | File | Covers |
 |---|---|
-| [docs/01-enroll.md](docs/01-enroll.md) | Device key settings, Android and iOS enroll, trust level, re-enroll after key loss |
+| [docs/01-enroll.md](docs/01-enroll.md) | Device key settings, Android and iOS enroll, the `bio` option, re-enroll after key loss |
 | [docs/02-renew.md](docs/02-renew.md) | Renewing the cert before it expires, Android and iOS |
 | [docs/03-send-request.md](docs/03-send-request.md) | Protected endpoints, signing a request, what the backend checks |
 | [docs/04-cert.md](docs/04-cert.md) | The device certificate the backend verifies: fields, `sub`, `reasons` |
@@ -93,20 +124,13 @@ The backend verifies each sensitive request and learns two things: whether the e
 
 | Term | Meaning |
 |---|---|
-| **Enroll** | Registering a device and issuing its first cert. Once per app install |
-| **Renew** | Requesting a new cert as the old one nears expiry. Keeps `sub`. Android also replaces the device key |
-| **Re-enroll** | Running enroll again after key loss, not after cert expiry |
-| **Attestation** | Evidence signed by Apple/Google that a real device running the genuine app generated (Android) or announced (iOS) `pub_dev` |
-| **Assertion** | iOS. A Secure Enclave signature proving the App Attest key still exists. Unlimited calls |
-| **Freshness** | Attestation that was *just produced*, not a replayed old one — guaranteed by binding our challenge into it |
+| **Attestation** | Proof, signed by Google or Apple, that a key comes from our genuine app on a real phone |
+| **Enroll** | Registering the phone and issuing its first cert. Once per app install |
+| **Renew** | Getting a new cert before the old one expires. Keeps `sub` |
+| **Device key** (`pub_dev` / `priv_dev`) | The key pair created inside the TEE or Secure Enclave; signs every protected request. `priv_dev` never leaves the chip |
+| **`sub`** | The device identity: a hash of `device_id` + `app_id` ([Limits](#limits)) |
+| **Protected endpoint** | An endpoint marked sensitive: the backend rejects requests to it without a valid device signature ([docs/03](docs/03-send-request.md)) |
 | **TEE** | A secure area of the phone's main chip, isolated from Android. Holds the Android device key ([source](https://source.android.com/docs/security/features/trusty)) |
 | **Secure Enclave** | Apple's hardware key manager, isolated from the main processor. Holds the iOS device key ([source](https://developer.apple.com/documentation/security/protecting-keys-with-the-secure-enclave#overview)) |
-| **Device key** (`pub_dev` / `priv_dev`) | The P-256 keypair generated inside the TEE or Secure Enclave. Signs every protected request, after a fingerprint or face check when `bio` is on; `priv_dev` never leaves the hardware |
-| **Backend** | The server or API gateway that receives the app's requests and verifies the cert and the request signature |
-| **Protected endpoint** | An endpoint marked as sensitive. The backend rejects requests to it that carry no valid device signature ([docs/03](docs/03-send-request.md)) |
-| **App Attest key** | iOS only. The key Apple attests. Signs the enroll attestation and renewal assertions, never a request |
-| **Device Certificate** | A JWS signed by our CA carrying `sub`, `pub_dev`, trust level, and expiry. "Cert" by role, not by X.509 format ([docs/04](docs/04-cert.md)) |
-| **`sub`** | The device identity. A hash of `device_id` + `app_id`. One device, one `sub`, across every device key it generates |
-| **Trust level** | `high` / `medium` / `low`, derived from security level plus verified boot in the chain. **Android only** — the field is absent on iOS ([docs/01](docs/01-enroll.md#4-trust-level--android-only)) |
-| **API abuse** | Calling the API with a valid login from a script instead of the genuine app on a real device |
-| **Sybil** | One person creating many identities |
+| **App Attest key** | iOS only. The key Apple attests; used at enroll and renew, never for requests |
+| **Assertion** | iOS, at renew: a signature by the App Attest key, proving it is still on the phone |

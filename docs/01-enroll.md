@@ -25,10 +25,10 @@ Once per app install: the phone creates a key in its secure hardware, Google or 
         │                                            │  │ package + digest correct?
         │                                            │  │ leaf key: P-256, sign-only; read bio
         │                                            │  │ CRL — read local cache
-        │                                            │  │ trust
+        │                                            │  │ score + reasons
         │                                            │◄─┘ sub = H(device_id…)
         │                                            │
-        │◄── cert: sub, pub_dev, trust ──────────────│ ✅ signed with CA key
+        │◄── cert: sub, pub_dev, score ──────────────│ ✅ signed with CA key
 ```
 
 **Enroll never leaves our network.** The key that signs the attestation was put in the phone by Google beforehand; the phone refills it about once a day when online ([source](https://android.googlesource.com/platform/packages/apps/RemoteProvisioner/+/refs/heads/main/README.md)).
@@ -73,7 +73,7 @@ Once per app install: the phone creates a key in its secure hardware, Google or 
 |---|---|---|
 | Who signs the attestation | the phone's TEE, with a key Google put there | Apple's server |
 | Enroll limit | ⚠️ none documented | under 100 per second across all users; at most 10 million new users per day ([source](https://developer.apple.com/documentation/devicecheck/preparing-to-use-the-app-attest-service#Onboard-users-gradually)) |
-| Detects a rooted or jailbroken phone | ✅ [§4](#4-trust-level--android-only) | ❌ Apple says nothing about the phone ([source](https://developer.apple.com/documentation/devicecheck/assessing-fraud-risk#overview)) |
+| Detects a rooted or jailbroken phone | ✅ ([README §Device score](../README.md#device-score--android-only)) | ❌ Apple says nothing about the phone ([source](https://developer.apple.com/documentation/devicecheck/assessing-fraud-risk#overview)) |
 
 ### Who cannot enroll
 
@@ -82,7 +82,7 @@ Once per app install: the phone creates a key in its secure hardware, Google or 
 | A real phone that cannot do it | phones launched before Android 8.0, or without Google Play: their attestation is not signed by Google ([source](https://developer.android.com/privacy-and-security/security-key-attestation#root_certificate)) | the app running on a Mac, and most app extensions ([source](https://developer.apple.com/documentation/devicecheck/dcappattestservice/issupported)); iOS older than 14 ([source](https://developer.apple.com/documentation/devicecheck/dcappattestservice)) |
 | → what we do | ⚠️ not decided: block protected actions, or let them through without a cert | ⚠️ not decided, same choice. Apple says to "gracefully bypass the service" ([source](https://developer.apple.com/documentation/devicecheck/establishing-your-app-s-integrity#Check-for-availability)) |
 | Emulator, PC, script | ✅ blocked: no attestation signed by Google ([source](https://developer.android.com/privacy-and-security/security-key-attestation#root_certificate)) | ✅ blocked: Apple signs only on Apple hardware ([source](https://developer.apple.com/documentation/devicecheck/establishing-your-app-s-integrity#Certify-the-key-pairs-as-valid)) |
-| Not a real phone, but passes anyway | only with a leaked attestation key. Google revokes it, usually "within several days" ([source](https://developer.android.com/privacy-and-security/security-key-attestation#qualifier)); BotGuard then marks it `trust: low` ([§4](#4-trust-level--android-only)). Keys Google delivers over the air cannot leak this way ([source](https://developer.android.com/privacy-and-security/security-key-attestation#qualifier)) | a modified iOS "might bypass restrictions" ([source](https://developer.apple.com/documentation/devicecheck/assessing-fraud-risk#overview)). Sign: one phone producing many keys. Apple counts them, but BotGuard must call Apple to read the count ([source](https://developer.apple.com/documentation/devicecheck/assessing-fraud-risk#Interpret-the-metric)). ⚠️ Not decided whether to use it |
+| Not a real phone, but passes anyway | only with a leaked attestation key. Google revokes it, usually "within several days" ([source](https://developer.android.com/privacy-and-security/security-key-attestation#qualifier)); BotGuard then sets its score to 0 ([README §Device score](../README.md#device-score--android-only)). Keys Google delivers over the air cannot leak this way ([source](https://developer.android.com/privacy-and-security/security-key-attestation#qualifier)) | a modified iOS "might bypass restrictions" ([source](https://developer.apple.com/documentation/devicecheck/assessing-fraud-risk#overview)). Sign: one phone producing many keys. Apple counts them, but BotGuard must call Apple to read the count ([source](https://developer.apple.com/documentation/devicecheck/assessing-fraud-risk#Interpret-the-metric)). ⚠️ Not decided whether to use it |
 
 ## 2. Device key
 
@@ -103,7 +103,7 @@ Once per app install: the phone creates a key in its secure hardware, Google or 
 | Can their own app ask the phone to sign with our app's key? | No. Each app's keys are usable only by that app ([Android](https://developer.android.com/privacy-and-security/keystore#WhichShouldIUse), [iOS](https://developer.apple.com/documentation/security/sharing-access-to-keychain-items-among-a-collection-of-apps#overview)) |
 | What if they root or jailbreak the phone, or inject code into our app? | Then the phone signs for them. Google: "the attacker might be able to use the app's keys but can't extract their key material" ([source](https://developer.android.com/privacy-and-security/keystore#ExtractionPrevention)). Apple warns of "a single compromised device to serve assertions to many subscribers" ([source](https://developer.apple.com/documentation/devicecheck/assessing-fraud-risk#overview)) |
 | So what do they gain? | One real phone per identity, signing one request at a time. Every request carries that phone's `sub`, so the backend can limit each `sub` ([docs/03](03-send-request.md)) |
-| Do we detect the rooted or jailbroken phone? | Android: an unlocked bootloader gives `trust: low` ([§4](#4-trust-level--android-only)). ⚠️ Rooted without unlocking the bootloader: no source says the attestation shows it. iOS: no signal. Apple counts keys per phone, but reading the count needs a call to Apple, ⚠️ not decided |
+| Do we detect the rooted or jailbroken phone? | Android: an unlocked bootloader costs 50 points ([README §Device score](../README.md#device-score--android-only)). ⚠️ Rooted without unlocking the bootloader: no source says the attestation shows it. iOS: no signal. Apple counts keys per phone, but reading the count needs a call to Apple, ⚠️ not decided |
 | Does `bio` help? | Yes: every signature needs a real finger or face, so it cannot be automated. On Android the secure hardware "normally enforces" the scan, not Android itself ([source](https://developer.android.com/privacy-and-security/keystore#KeyUseAuthorizations)). iOS: Apple says only "the system" checks it ([source](https://developer.apple.com/documentation/security/protecting-keys-with-the-secure-enclave#Specify-access-control)) |
 
 ## 3. Biometric option (`bio`)
@@ -123,19 +123,7 @@ Each app chooses, by how much security it needs.
 
 ⚠️ Not decided: what the app does when `bio` is required but the phone cannot do it — refuse, or fall back to `bio` off.
 
-## 4. Trust level — Android only
-
-BotGuard grades the phone from what the TEE signed, never from what the app says ([source](https://source.android.com/docs/security/features/keystore/attestation#schema)):
-
-| `trust` | The phone |
-|---|---|
-| `high` | key in secure hardware, bootloader locked, the manufacturer's OS, our genuine app |
-| `medium` | key in secure hardware, but the OS is signed by someone else, such as a custom ROM ([source](https://source.android.com/docs/security/features/verifiedboot)), or an old phone that does not report it |
-| `low` | bootloader unlocked, OS failed its check, key in software, or an attestation key Google has revoked as leaked ([source](https://developer.android.com/privacy-and-security/security-key-attestation#certificate_status)) |
-
-Checked again at every renewal, so a phone rooted after enroll is caught within 24 hours ([docs/02](02-renew.md)). The exact cause travels in the cert ([docs/04 §`reasons`](04-cert.md#reasons)).
-
-## 5. Re-enroll — key loss
+## 4. Re-enroll — key loss
 
 When the key is gone, enroll runs again silently. An expired cert is different: that is [renew](02-renew.md).
 
@@ -146,7 +134,7 @@ When the key is gone, enroll runs again silently. An expired cert is different: 
 | Factory reset | new |
 | `bio` key died | same |
 
-## 6. To verify
+## 5. To verify
 
 | ⚠️ Not stated by Google or Apple | How to verify |
 |---|---|
